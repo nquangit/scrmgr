@@ -9,11 +9,13 @@ use std::{
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use ureq::ResponseExt;
 
 use crate::adb::Adb;
 
 const DIR: &str = "/data/local/tmp";
 const PREFIX: &str = "frida-server";
+const RELEASES: &str = "https://github.com/frida/frida/releases";
 const MAX_DOWNLOAD: u64 = 200 << 20;
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -48,7 +50,7 @@ pub fn status(adb: &Adb, serial: &str) -> Result<Status, String> {
     })
 }
 
-/// Installs `version`, or the latest release when it is empty. Returns the file name.
+/// Installs `version`, or the latest release when it is empty. Returns a message for the user.
 pub fn install(adb: &Adb, serial: &str, version: &str) -> Result<String, String> {
     let version = version.trim();
     if !version.is_empty() && !is_version(version) {
@@ -62,27 +64,20 @@ pub fn install(adb: &Adb, serial: &str, version: &str) -> Result<String, String>
         other => return Err(format!("Frida không hỗ trợ kiến trúc {other}")),
     };
 
-    let release = if version.is_empty() { "latest".to_string() } else { format!("tags/{version}") };
-    let release: serde_json::Value = serde_json::from_slice(
-        &download(&format!("https://api.github.com/repos/frida/frida/releases/{release}"))
-            .map_err(|e| format!("Không tìm thấy bản Frida này: {e}"))?,
-    )
-    .map_err(|e| e.to_string())?;
-    let version = release["tag_name"].as_str().filter(|v| is_version(v)).ok_or("GitHub trả về dữ liệu lạ")?;
+    let version = if version.is_empty() { latest_version()? } else { version.to_string() };
     let file = format!("{PREFIX}-{version}-android-{arch}");
     if status(adb, serial)?.installed.contains(&file) {
-        return Ok(file);
+        return Ok(format!("{file} đã có sẵn trên thiết bị."));
     }
 
-    let asset = release["assets"]
-        .as_array()
-        .and_then(|assets| assets.iter().find(|a| a["name"] == format!("{file}.xz")))
+    // The release page, because the GitHub API allows only 60 calls per hour and IP address,
+    // which people behind a shared VPN use up quickly.
+    let page = download(&format!("{RELEASES}/expanded_assets/{version}"))
+        .map_err(|e| format!("Không tìm thấy bản Frida {version}: {e}"))?;
+    let digest = find_digest(&String::from_utf8_lossy(&page), &format!("{file}.xz"))
         .ok_or_else(|| format!("Bản {version} không có file cho {arch}"))?;
-    let packed = download(&format!("https://github.com/frida/frida/releases/download/{version}/{file}.xz"))?;
-    // GitHub has no digest for older releases; those rely on HTTPS alone.
-    if let Some(digest) = asset["digest"].as_str()
-        && digest != format!("sha256:{}", sha256(&packed))
-    {
+    let packed = download(&format!("{RELEASES}/download/{version}/{file}.xz"))?;
+    if digest.as_ref().is_some_and(|expected| *expected != sha256(&packed)) {
         return Err("File tải về sai SHA-256, đã huỷ".into());
     }
     let mut binary = Vec::new();
@@ -91,7 +86,10 @@ pub fn install(adb: &Adb, serial: &str, version: &str) -> Result<String, String>
         .read_to_end(&mut binary)
         .map_err(|e| format!("Không giải nén được: {e}"))?;
     push(adb, serial, &binary, &file)?;
-    Ok(file)
+    Ok(match digest {
+        Some(_) => format!("Đã cài {file}, khớp SHA-256."),
+        None => format!("Đã cài {file}. GitHub không có SHA-256 của bản này để đối chiếu."),
+    })
 }
 
 pub fn start(adb: &Adb, serial: &str, file: &str) -> Result<(), String> {
@@ -157,15 +155,29 @@ fn push(adb: &Adb, serial: &str, binary: &[u8], file: &str) -> Result<(), String
     Err(format!("File trên thiết bị bị lỗi sau khi chép: {actual}"))
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     let agent: ureq::Agent =
         ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(600))).build().into();
-    agent
-        .get(url)
-        .header("User-Agent", "scrcpy-manager")
-        .call()
-        .and_then(|mut response| response.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec())
-        .map_err(|e| e.to_string())
+    agent.get(url).header("User-Agent", "scrcpy-manager").call().map_err(|e| e.to_string())
+}
+
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    get(url)?.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec().map_err(|e| e.to_string())
+}
+
+/// ".../releases/latest" redirects to ".../releases/tag/VERSION".
+fn latest_version() -> Result<String, String> {
+    let response = get(&format!("{RELEASES}/latest"))?;
+    let version = response.get_uri().path().rsplit('/').next().unwrap_or_default();
+    if is_version(version) { Ok(version.into()) } else { Err("Không đọc được bản Frida mới nhất".into()) }
+}
+
+/// `None` if the page does not list `asset`, `Some(None)` if it has no digest, as for older releases.
+fn find_digest(page: &str, asset: &str) -> Option<Option<String>> {
+    let (_, rest) = page.split_once(&format!(">{asset}<"))?;
+    let item = rest.split("</li>").next()?;
+    let digest = item.split_once("sha256:").and_then(|(_, hex)| hex.get(..64));
+    Some(digest.filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit())).map(String::from))
 }
 
 fn sha256(data: &[u8]) -> String {
@@ -207,6 +219,19 @@ mod tests {
             parse_processes(ps),
             [process(10, "frida-server-17.4.4-android-arm64"), process(13, "frida-server")]
         );
+    }
+
+    #[test]
+    fn finds_digest_of_the_right_asset() {
+        let hex = "ab".repeat(32);
+        let page = format!(
+            "<li><span>server-arm64.xz</span><span>sha256:{hex}</span></li>\
+             <li><span>server-x86.xz</span></li><li><span>other</span>sha256:{}</li>",
+            "cd".repeat(32)
+        );
+        assert_eq!(find_digest(&page, "server-arm64.xz"), Some(Some(hex)));
+        assert_eq!(find_digest(&page, "server-x86.xz"), Some(None));
+        assert_eq!(find_digest(&page, "server-arm.xz"), None);
     }
 
     #[test]

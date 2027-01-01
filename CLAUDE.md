@@ -62,7 +62,7 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 
 - `adb shell` ghép tham số thành một chuỗi cho shell của thiết bị, `frida.rs` còn chạy bằng root. Mọi giá trị đưa vào `Adb::shell` phải qua hàm kiểm tra (`check_package`, `is_server_file`, `is_version`).
 - Tiến trình nền phải chuyển hướng cả stdin, stdout, stderr, nếu không `adb shell` không bao giờ trả về.
-- File Frida giữ tên gốc `frida-server-<phiên bản>-android-<abi>` trong `/data/local/tmp`. Bản tải về được kiểm SHA-256 theo GitHub, rồi đẩy qua stdin của `adb exec-in`, không ghi ra đĩa máy tính.
+- File Frida giữ tên gốc `frida-server-<phiên bản>-android-<abi>` trong `/data/local/tmp`. Bản tải về được kiểm SHA-256 lấy từ trang release (`expanded_assets`, không dùng API GitHub vì giới hạn 60 lượt/giờ mỗi IP), rồi đẩy qua stdin của `adb exec-in`, không ghi ra đĩa máy tính.
 
 ## Giao thức scrcpy
 

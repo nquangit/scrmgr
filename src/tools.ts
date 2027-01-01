@@ -150,8 +150,8 @@ $('#tools-refresh').onclick = () => void Promise.all([loadApps(), loadFrida()]);
 installForm.onsubmit = async (event) => {
   event.preventDefault();
   const version = new FormData(installForm).get('version');
-  const file = await attempt('Đang tải và cài frida-server, có thể mất vài phút…', '',
+  const message = await attempt('Đang tải và cài frida-server, có thể mất vài phút…', '',
     () => invoke<string>('frida_install', { serial, version }));
-  if (file) show(`Đã cài ${file}.`);
+  if (message) show(message);
   await loadFrida();
 };
