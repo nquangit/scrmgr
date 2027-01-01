@@ -35,6 +35,12 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 - List native processes and stop them.
 - Live logcat, filtered by app, level or text, and saved to a file.
 - Run any `adb` command and see its output as it arrives.
+- Point a device's HTTP proxy at Burp, or turn it off, in one click. A Burp listening on `127.0.0.1` is reached through adb, so the device does not have to share a network with the computer.
+- Install Burp's CA, or one from a file, in the user certificate store. Needs root and a module that makes apps trust that store, such as [Always Trust User Certificates](https://github.com/NVISOsecurity/AlwaysTrustUserCerts).
+- Run a Frida TypeScript project on an app, by restarting the app or attaching to it.
+- Ready-made Frida scripts: bypass SSL pinning, bypass root detection, and receive a fake SMS. They need `frida-server` on the device and the `frida` command on the computer.
+- Save a screenshot, or the private data of an app as a tar file (needs root), to the Downloads folder.
+- Keep a phone awake while its screen is open, turn off its own display, stop receiving its clipboard, and turn off adb over the network.
 - Download, install, start and stop `frida-server`. The build is picked for the device's CPU, defaults to the version of Frida on your computer, and is checked against the SHA-256 published on GitHub when there is one.
 
 Audio forwarding and screen recording are not supported.
@@ -60,6 +66,14 @@ Audio forwarding and screen recording are not supported.
 To go wireless, open the device's **⋯** menu, click **Chuyển sang Wi-Fi** (Switch to Wi-Fi) and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
 
 For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a device, or use the tabs on the left. The lightning button on a screen opens quick tools for that device: stop or restart the current app, and start or stop Frida.
+
+To intercept traffic, start Burp, check its address under **Proxy Burp** on the **Thiết bị** (Devices) tab, then choose **⋯ → Bật proxy Burp** on a device. Click **Tắt proxy** before you disconnect it, or the phone stays without a network.
+
+To read HTTPS, choose **⋯ → Cài CA từ Burp** (Install CA from Burp) and let the phone restart. To remove the CA, delete it from the user credentials in the phone's settings and restart.
+
+To run a Frida project, enter its folder on the **Frida** tab, then choose **⋯ → Chạy project Frida** (restart the app) or **Gắn project Frida vào app** (attach) on the **Ứng dụng** (Apps) tab. A terminal opens with `npm run dev -- -D <serial> -f <package>` (`-p <pid>` to attach), so the project needs a `dev` script that passes these to `frida`, as projects made with [f-kit](https://github.com/nquangit/f-kit) have.
+
+The **⋯** menu of an app also has the SSL pinning and root bypasses. They restart the app and last until you close their terminal. The **Frida** tab has the fake SMS form: a numeric sender and up to 70 characters. Use these only on devices and apps you are allowed to test.
 
 ## Mouse and keyboard
 
@@ -105,6 +119,12 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 - Chuyển từ USB sang Wi-Fi bằng một nút, ghép nối bằng mã trên Android 11+.
 - Kéo file `.apk` vào màn hình để cài, lấy APK của app về máy tính.
 - Xem và lọc logcat, chạy lệnh `adb` trực tiếp, xem và dừng tiến trình native (dừng cần root).
+- Bật, tắt proxy Burp cho từng máy; qua cáp USB thì không cần chung mạng.
+- Cài CA của Burp vào kho chứng chỉ người dùng (cần root và module như Always Trust User Certificates).
+- Chạy project Frida TypeScript với app đã chọn (mở lại app hoặc gắn vào app đang chạy).
+- Script Frida có sẵn: bypass SSL pinning, bypass root và làm máy nhận SMS giả.
+- Chụp màn hình, lấy dữ liệu riêng của app (cần root), lưu vào thư mục Tải xuống.
+- Giữ máy thức, tắt đèn màn hình điện thoại, ngừng nhận clipboard, tắt adb qua mạng.
 - Công cụ pentest Android: danh sách app/package kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
 
 **Cách dùng:** tải [bộ cài](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Setup.exe) hoặc [bản portable](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Portable.zip), bật **Gỡ lỗi USB** trên điện thoại, cắm cáp, chấp nhận yêu cầu gỡ lỗi rồi bấm **Mở màn hình**.

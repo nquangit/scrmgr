@@ -10,6 +10,14 @@ export interface SavedDevice {
 
 interface Config {
   layout: string;
+  /** Where Burp listens, as seen from this computer. */
+  proxy: string;
+  /** Folders of Frida projects, the last used first. */
+  projects: string[];
+  /** Keep phones from locking while their screen is open here. */
+  keepAwake: boolean;
+  /** Copy the phone's clipboard to this computer. */
+  clipboard: boolean;
   devices: Record<string, SavedDevice>;
 }
 
@@ -17,6 +25,10 @@ const KEY = 'config';
 
 export const config: Config = {
   layout: 'auto',
+  proxy: '127.0.0.1:8080',
+  projects: [],
+  keepAwake: false,
+  clipboard: true,
   devices: {},
   ...JSON.parse(localStorage.getItem(KEY) ?? '{}'),
 };

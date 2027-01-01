@@ -90,6 +90,8 @@ export function setClipboard(value: string, paste: boolean): Uint8Array {
   return bytes;
 }
 
+/** Turns the phone's own display on or off. Mirroring goes on, and the server turns it on again at the end. */
+export const setDisplayPower = (on: boolean) => Uint8Array.of(10, Number(on));
 export const rotateDevice = () => Uint8Array.of(11);
 export const resetVideo = () => Uint8Array.of(17);
 

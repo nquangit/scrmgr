@@ -35,9 +35,16 @@ const screens = new Map<string, Screen>();
 const busy = new Set<string>();
 const broadcast = new Broadcast();
 const broadcastButton = $('#broadcast');
+const keepAwake = $<HTMLInputElement>('#keep-awake');
+const clipboard = $<HTMLInputElement>('#clipboard');
+/** They apply to a session when it starts. */
+const sessionOptions = [keepAwake, clipboard];
 /** Every ready connection, including those merged into one row of `devices`. */
 let connections: Device[] = [];
 let devices: MergedDevice[] = [];
+/** The HTTP proxy of each ready device in `devices`, once it has been read. */
+const proxies = new Map<string, { address: string | null; broken: boolean }>();
+const proxyReads = new Map<string, symbol>();
 let rendered = '';
 let refreshQueue = Promise.resolve();
 
@@ -57,6 +64,7 @@ function showTab(tab: Tab) {
   layout();
   if (tab === 'adb') restoreAdbScroll();
   if (tab === 'log') restoreLogScroll();
+  if (tab === 'devices') for (const serial of proxyReads.keys()) void readProxy(serial);
   showToolTab(tab === 'apps' || tab === 'frida' ? tab : undefined);
 }
 
@@ -76,7 +84,7 @@ function closeMenus(target?: EventTarget | null, restoreFocus = false) {
   return closed;
 }
 
-async function onDevice(device: Device, progress: string, done: string, action: () => Promise<unknown>) {
+async function onDevice(device: Device, progress: string, done: string | (() => string), action: () => Promise<unknown>) {
   if (busy.has(device.serial)) return;
   busy.add(device.serial);
   const quality = screens.get(device.serial)?.element.querySelector('select');
@@ -84,7 +92,7 @@ async function onDevice(device: Device, progress: string, done: string, action: 
   render();
   await withNotice(progress, async () => {
     await action();
-    return done;
+    return typeof done === 'string' ? done : done();
   }, device.model);
   await refresh();
   busy.delete(device.serial);
@@ -93,12 +101,44 @@ async function onDevice(device: Device, progress: string, done: string, action: 
   render();
 }
 
+/** Installs the CA in `file`, or the one Burp serves. */
+async function installCa(device: Device, file?: File) {
+  const { serial, model } = device;
+  let installed = false;
+  await onDevice(device, 'Đang cài CA…', () => installed
+    ? 'Đã chép CA vào kho chứng chỉ người dùng. CA có hiệu lực sau khi khởi động lại điện thoại.'
+    : 'CA này đã có trong kho chứng chỉ người dùng. Nếu app vẫn chưa tin, hãy khởi động lại điện thoại.', async () => {
+    // A certificate is far smaller than this, and a cut file is refused.
+    const bytes = file && [...new Uint8Array(await file.slice(0, 1 << 16).arrayBuffer())];
+    installed = await invoke<boolean>('install_ca', { serial, address: config.proxy, file: bytes });
+  });
+  if (!installed || !confirm(`Khởi động lại ${model} ngay để CA có hiệu lực?`)) return;
+  await onDevice(device, 'Đang khởi động lại điện thoại…', 'Điện thoại đang khởi động lại.', () => invoke('reboot_device', { serial }));
+}
+
+function pickCa(device: Device) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.der,.cer,.crt,.pem';
+  input.onchange = () => void installCa(device, input.files![0]);
+  input.click();
+}
+
+function screenshot(device: Device) {
+  let message = '';
+  void onDevice(device, 'Đang chụp màn hình…', () => message, async () => {
+    message = await invoke<string>('screenshot', { serial: device.serial });
+  });
+}
+
 /** Opens a screen, in the place of `replaced` if given. */
 async function open(device: Device, replaced?: Screen) {
   const { serial } = device;
   const saved = config.devices[serial];
   const screen = await openScreen(serial, {
     quality: saved?.quality && saved.quality in qualities ? saved.quality : 'medium',
+    keepAwake: config.keepAwake,
+    clipboard: config.clipboard,
     ratio: replaced?.ratio,
     onResize: layout,
     onTools(trigger, fallback) {
@@ -122,6 +162,7 @@ async function open(device: Device, replaced?: Screen) {
       layout();
       screen.element.querySelector('summary')!.focus({ preventScroll: true });
     },
+    onScreenshot: () => screenshot(device),
     onQuality(quality) {
       const settings = config.devices[serial] ?? { model: device.model, wifi: device.wifi };
       config.devices[serial] = { ...settings, quality };
@@ -249,8 +290,10 @@ function layout() {
 }
 
 function render() {
+  // A device that is busy would miss a change.
+  for (const box of sessionOptions) box.disabled = busy.size > 0;
   // Rebuilding on every poll would drop keyboard focus.
-  const state = JSON.stringify([devices, [...busy], [...screens.keys()]]);
+  const state = JSON.stringify([devices, [...busy], [...screens.keys()], [...proxies]]);
   if (state === rendered) return;
   rendered = state;
 
@@ -281,6 +324,13 @@ function deviceRow(device: MergedDevice) {
     const label = document.createElement('span');
     label.textContent = ` · ${stateLabels.get(state) ?? state}`;
     label.classList.toggle('warn', state !== SAVED);
+    detail.append(label);
+  }
+  const proxy = proxies.get(serial);
+  if (proxy?.address) {
+    const label = document.createElement('span');
+    label.className = proxy.broken ? 'warn' : 'accent';
+    label.textContent = `\nProxy ${proxy.address}${proxy.broken ? ' · mất đường về máy tính, điện thoại có thể không vào được mạng' : ''}`;
     detail.append(label);
   }
   info.append(name, detail);
@@ -327,6 +377,10 @@ function deviceRow(device: MergedDevice) {
   if (state === 'device') {
     button('Ứng dụng', () => openTool(serial, 'apps'));
     button('Frida', () => openTool(serial, 'frida'));
+    if (proxy?.address) button('Tắt proxy', () => onDevice(device, 'Đang tắt proxy…', 'Đã tắt proxy.', async () => {
+      await invoke('disable_proxy', { serial });
+      await readProxy(serial);
+    }));
     button(screen ? 'Xem màn hình' : 'Mở màn hình', () => {
       if (shown) {
         current = shown.serial;
@@ -346,6 +400,18 @@ function deviceRow(device: MergedDevice) {
       action();
     }, items);
     if (screen) menuButton('Đóng màn hình', screen.close);
+    if (state === 'device') {
+      const local = /^(127\.0\.0\.1|localhost)(:|$)/.test(config.proxy);
+      menuButton(proxy?.address ? 'Bật lại proxy Burp' : 'Bật proxy Burp', () => onDevice(device, 'Đang bật proxy…',
+        local ? 'Đã bật proxy. Hãy tắt proxy trước khi ngắt kết nối, nếu không điện thoại sẽ mất mạng.' : 'Đã bật proxy.',
+        async () => {
+          await invoke('enable_proxy', { serial, address: config.proxy });
+          await readProxy(serial);
+        }));
+      menuButton('Chụp màn hình', () => screenshot(device));
+      menuButton('Cài CA từ Burp', () => void installCa(device));
+      menuButton('Cài CA từ file…', () => pickCa(device));
+    }
     const wireless = all.filter((d) => d.wifi);
     for (const connection of wireless) {
       const label = others.length ? `Ngắt Wi-Fi ${connection.serial}` : 'Ngắt kết nối';
@@ -354,8 +420,31 @@ function deviceRow(device: MergedDevice) {
     }
     if (!wireless.length && state === 'device') menuButton('Chuyển sang Wi-Fi', () => onDevice(device, 'Đang bật adb qua Wi-Fi…',
       'Đã kết nối qua Wi-Fi, có thể rút cáp.', () => invoke('enable_wifi', { serial })));
+    // Always offered: disconnecting leaves the port on the phone open to its network.
+    if (state === 'device') menuButton('Tắt adb Wi-Fi trên máy', () => {
+      const cable = wifi ? ' Sau đó phải cắm cáp mới kết nối lại được.' : '';
+      if (!confirm(`Tắt adb qua mạng trên ${model}? Kết nối adb sẽ bị ngắt trong giây lát, kể cả màn hình, Frida và proxy qua cáp.${cable}`)) return;
+      void onDevice(device, 'Đang tắt adb Wi-Fi…', 'Đã tắt adb qua mạng trên điện thoại.', async () => {
+        await invoke('disable_wifi', { serial });
+        await Promise.allSettled(wireless.map((d) => invoke('disconnect_device', { serial: d.serial })));
+      });
+    });
   }
   return item;
+}
+
+async function readProxy(serial: string) {
+  const read = Symbol();
+  proxyReads.set(serial, read);
+  const status = await invoke<{ address: string | null; broken: boolean }>('proxy_status', { serial }).catch(() => undefined);
+  if (proxyReads.get(serial) !== read) return;
+  if (status) proxies.set(serial, status);
+  else {
+    // Read again on the next poll.
+    proxyReads.delete(serial);
+    proxies.delete(serial);
+  }
+  render();
 }
 
 async function readDevices() {
@@ -374,7 +463,14 @@ async function readDevices() {
   const merged = mergeConnections(online);
   devices = [...merged, ...offline];
   connections = online.filter((d) => d.state === 'device');
-  setToolDevices(merged.filter((d) => d.state === 'device'));
+  const ready = merged.filter((d) => d.state === 'device');
+  for (const serial of proxyReads.keys()) {
+    if (ready.some((d) => d.serial === serial)) continue;
+    proxyReads.delete(serial);
+    proxies.delete(serial);
+  }
+  for (const { serial } of ready) if (!proxyReads.has(serial)) void readProxy(serial);
+  setToolDevices(ready);
   setDrawerDevices(connections);
   render();
 }
@@ -419,6 +515,33 @@ layoutSelect.onchange = () => {
   config.layout = layoutSelect.value;
   save();
   layout();
+};
+
+keepAwake.checked = config.keepAwake;
+clipboard.checked = config.clipboard;
+for (const box of sessionOptions) box.onchange = () => {
+  config.keepAwake = keepAwake.checked;
+  config.clipboard = clipboard.checked;
+  save();
+  for (const [serial, screen] of screens) {
+    const device = connections.find((d) => d.serial === serial);
+    // The old session must not go on with an option the user has turned off.
+    if (!device) screen.close();
+    else void onDevice(device, 'Đang mở lại màn hình…', '', () => open(device, screen).catch((error) => {
+      screen.close();
+      throw error;
+    }));
+  }
+};
+
+const proxyInput = $<HTMLInputElement>('#proxy-address');
+proxyInput.value = config.proxy;
+proxyInput.onchange = () => {
+  config.proxy = proxyInput.value.trim() || proxyInput.placeholder;
+  proxyInput.value = config.proxy;
+  save();
+  rendered = '';
+  render();
 };
 
 for (const tab of tabs) $(`[data-tab="${tab}"]`).onclick = () => showTab(tab);

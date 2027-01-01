@@ -2,9 +2,11 @@
 
 mod adb;
 mod apps;
+mod cert;
 mod console;
 mod frida;
 mod processes;
+mod proxy;
 mod session;
 
 use std::{
@@ -20,7 +22,7 @@ use std::{
 use adb::{Adb, Device};
 use apps::App;
 use serde::Serialize;
-use session::{Quality, Session};
+use session::{Options, Session};
 use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
     AppHandle, Manager, State,
@@ -63,6 +65,41 @@ fn enable_wifi(adb: State<Adb>, serial: String) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
+fn disable_wifi(adb: State<Adb>, serial: String) -> Result<(), String> {
+    adb.disable_wifi(&serial)
+}
+
+#[tauri::command(async)]
+fn proxy_status(adb: State<Adb>, serial: String) -> Result<proxy::Status, String> {
+    proxy::status(&adb, &serial)
+}
+
+#[tauri::command(async)]
+fn enable_proxy(adb: State<Adb>, serial: String, address: String) -> Result<(), String> {
+    proxy::enable(&adb, &serial, &address)
+}
+
+#[tauri::command(async)]
+fn disable_proxy(adb: State<Adb>, serial: String) -> Result<(), String> {
+    proxy::disable(&adb, &serial)
+}
+
+/// Installs the CA in `file`, or the one Burp serves at `address`.
+#[tauri::command(async)]
+fn install_ca(adb: State<Adb>, serial: String, address: String, file: Option<Vec<u8>>) -> Result<bool, String> {
+    let data = match file {
+        Some(data) => data,
+        None => cert::download(&address)?,
+    };
+    cert::install(&adb, &serial, &data)
+}
+
+#[tauri::command(async)]
+fn reboot_device(adb: State<Adb>, serial: String) -> Result<(), String> {
+    adb.run(&["-s", &serial, "reboot"]).map(drop)
+}
+
+#[tauri::command(async)]
 fn list_apps(adb: State<Adb>, serial: String) -> Result<Vec<App>, String> {
     apps::list(&adb, &serial)
 }
@@ -77,27 +114,48 @@ fn stop_app(adb: State<Adb>, serial: String, package: String) -> Result<(), Stri
     apps::stop(&adb, &serial, &package)
 }
 
+fn downloads(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().download_dir().map_err(|e| format!("Không tìm thấy thư mục Tải xuống: {e}"))
+}
+
+#[tauri::command(async)]
+fn screenshot(app: AppHandle, adb: State<Adb>, serial: String) -> Result<String, String> {
+    let path = apps::screenshot(&adb, &serial, &downloads(&app)?)?;
+    Ok(format!("Đã lưu ảnh vào {}", path.display()))
+}
+
+#[tauri::command(async)]
+fn pull_data(app: AppHandle, adb: State<Adb>, serial: String, package: String) -> Result<String, String> {
+    let (path, complete) = apps::pull_data(&adb, &serial, &package, &downloads(&app)?)?;
+    let missing = if complete { "" } else { "\nMột số file không đọc được, có thể vì app đang chạy." };
+    Ok(reveal(format!("Đã lưu dữ liệu app vào {}{missing}", path.display()), &path))
+}
+
 #[tauri::command(async)]
 fn pull_apk(app: AppHandle, adb: State<Adb>, serial: String, package: String) -> Result<String, String> {
-    let downloads = app.path().download_dir().map_err(|e| format!("Không tìm thấy thư mục Tải xuống: {e}"))?;
+    let downloads = downloads(&app)?;
     let base = apps::pull_apk(&adb, &serial, &package, &downloads)?;
     let directory = base.parent().unwrap();
     let count = std::fs::read_dir(directory).map_err(|e| format!("Không đọc được thư mục {}: {e}", directory.display()))?.count();
-    let message = format!("Đã lưu {count} file APK vào {}", directory.display());
+    Ok(reveal(format!("Đã lưu {count} file APK vào {}", directory.display()), &base))
+}
+
+/// Shows the file in Explorer. Returns the message, with the reason if that fails.
+fn reveal(message: String, file: &std::path::Path) -> String {
     #[cfg(windows)]
     let message = {
         use std::{ffi::OsString, os::windows::process::CommandExt, process::Command};
 
         // Explorer parses /select and its quoted path as a single raw argument.
         let mut argument = OsString::from("/select,\"");
-        argument.push(&base);
+        argument.push(file);
         argument.push("\"");
         match Command::new("explorer.exe").raw_arg(argument).spawn() {
             Ok(_) => message,
             Err(e) => format!("{message}\nKhông mở được Explorer: {e}"),
         }
     };
-    Ok(message)
+    message
 }
 
 #[tauri::command(async)]
@@ -138,6 +196,21 @@ fn frida_start(adb: State<Adb>, serial: String, file: String) -> Result<(), Stri
 }
 
 #[tauri::command(async)]
+fn frida_run_project(adb: State<Adb>, serial: String, package: String, attach: bool, project: String) -> Result<(), String> {
+    frida::run_project(&adb, &serial, &package, attach, &project)
+}
+
+#[tauri::command(async)]
+fn frida_run_bypass(adb: State<Adb>, serial: String, package: String, script: String) -> Result<(), String> {
+    frida::run_bypass(&adb, &serial, &package, &script)
+}
+
+#[tauri::command(async)]
+fn send_sms(adb: State<Adb>, serial: String, from: String, text: String) -> Result<(), String> {
+    frida::send_sms(&adb, &serial, &from, &text)
+}
+
+#[tauri::command(async)]
 fn frida_kill(adb: State<Adb>, serial: String, pid: u32) -> Result<(), String> {
     frida::kill(&adb, &serial, pid)
 }
@@ -149,7 +222,7 @@ fn start_session(
     adb: State<Adb>,
     sessions: State<Sessions>,
     serial: String,
-    quality: Quality,
+    options: Options,
     packets: Channel<InvokeResponseBody>,
 ) -> Result<Started, String> {
     // scrcpy requires a 31-bit id.
@@ -162,7 +235,7 @@ fn start_session(
         &adb,
         &serial,
         id,
-        &quality,
+        &options,
         move |packet| packets.send(InvokeResponseBody::Raw(packet)).is_ok(),
         |text| {
             // Written here because the webview may only do this while it has focus.
@@ -226,6 +299,14 @@ fn main() {
             pair_device,
             disconnect_device,
             enable_wifi,
+            disable_wifi,
+            screenshot,
+            pull_data,
+            proxy_status,
+            enable_proxy,
+            disable_proxy,
+            install_ca,
+            reboot_device,
             list_apps,
             launch_app,
             stop_app,
@@ -240,6 +321,9 @@ fn main() {
             frida_install,
             frida_start,
             frida_kill,
+            frida_run_project,
+            frida_run_bypass,
+            send_sms,
             start_session,
             stop_session,
             send_control

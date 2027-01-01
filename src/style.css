@@ -95,6 +95,7 @@ select { background: var(--panel); }
 .list-state p, #frida-host { white-space: pre-wrap; overflow-wrap: anywhere; }
 .list-state p:empty { margin: 0; }
 #frida-install { margin-top: 16px; max-width: 280px; }
+#sms, #frida-project { margin-top: 24px; max-width: 560px; }
 
 #tab-adb { grid-template-rows: 48px minmax(0, 1fr) auto auto; }
 #tab-log { grid-template-rows: 48px auto minmax(0, 1fr) auto; }

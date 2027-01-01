@@ -15,8 +15,10 @@
     "tauri": "tauri"
   },
   "devDependencies": {
+    "@nquangit/f-kit": "^0.2.2",
     "@tauri-apps/cli": "^2.13.1",
     "@types/node": "^26.6.12",
+    "frida-compile": "^19.1.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   },

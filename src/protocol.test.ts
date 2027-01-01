@@ -44,6 +44,8 @@ test('moves touches and scrolls to a screen of another size', () => {
 test('clipboard and single-byte messages', () => {
   assert.equal(hex(p.setClipboard('hé', true)), '09' + '0000000000000000' + '01' + '00000003' + '68c3a9');
   assert.equal(hex(p.rotateDevice()), '0b');
+  assert.equal(hex(p.setDisplayPower(true)), '0a01');
+  assert.equal(hex(p.setDisplayPower(false)), '0a00');
   assert.equal(hex(p.resetVideo()), '11');
 });
 

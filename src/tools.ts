@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { rowMenu } from './menu.ts';
-import { withNotice } from './notice.ts';
+import { reportError, withNotice } from './notice.ts';
+import { config, save } from './store.ts';
 
 interface App {
   package: string;
@@ -39,6 +40,7 @@ const withSystem = $<HTMLInputElement>('#app-system');
 const installForm = $<HTMLFormElement>('#frida-install');
 const versionInput = installForm.querySelector('input')!;
 const host = $('#frida-host');
+const projectInput = $<HTMLInputElement>('#project-folder');
 
 let devices: ToolDevice[] = [];
 let target: ToolDevice | undefined;
@@ -263,6 +265,28 @@ function renderFrida({ installed, running }: FridaStatus, version: string | null
   showState('frida', items.length ? '' : 'Chưa có frida-server trong /data/local/tmp.');
 }
 
+function showProjects() {
+  projectInput.value = config.projects[0] ?? '';
+  $('#project-folders').replaceChildren(...config.projects.map((folder) => new Option(folder, folder)));
+}
+
+/** Runs the Frida project in a terminal window, on a running app or on a fresh start of it. */
+function runProject(app: App, attach: boolean) {
+  // Explorer's "Copy as path" adds quotes.
+  const project = projectInput.value.trim().replace(/^"(.*)"$/, '$1');
+  if (!project) {
+    reportError('Chưa có project Frida. Hãy nhập thư mục project ở tab Frida.');
+    return;
+  }
+  act('apps', 'Đang mở project Frida…', async (serial) => {
+    await invoke('frida_run_project', { serial, package: app.package, attach, project });
+    config.projects = [project, ...config.projects.filter((folder) => folder !== project)].slice(0, 10);
+    save();
+    showProjects();
+    return `Đã mở terminal chạy project Frida với ${app.package}.`;
+  });
+}
+
 function renderApps() {
   const device = connectedTarget();
   if (activeTab !== 'apps' || !apps || !device) return;
@@ -277,14 +301,25 @@ function renderApps() {
     });
     const actions: RowAction[] = [['Mở', on('Đang mở app…', 'Đã mở app.', 'launch_app')]];
     if (app.pids.length > 0) actions.push(['Dừng', on('Đang dừng app…', 'Đã dừng app.', 'stop_app')]);
+    const bypass = (label: string, script: string): RowAction => [`${label} (mở lại app)`, () =>
+      act('apps', `Đang mở ${label}…`, async (serial) => {
+        await invoke('frida_run_bypass', { serial, package: app.package, script });
+        return `Đã mở terminal: ${label} với ${app.package}. Đóng cửa sổ đó là hết bypass.`;
+      })];
     const more: RowAction[] = [
+      ['Chạy project Frida (mở lại app)', () => runProject(app, false)],
+      bypass('Bypass SSL pinning', 'bypass-ssl'),
+      bypass('Bypass root', 'bypass-root'),
+      bypass('Bypass SSL pinning và root', 'bypass-ssl-root'),
       ['Xem log', () => requestLog(device, app.package), true],
+      ['Lấy dữ liệu app (cần root)', () => act('apps', 'Đang lấy dữ liệu app…', (serial) => invoke<string>('pull_data', { serial, package: app.package }))],
       ['Lấy APK', () => act('apps', 'Đang lấy APK…', (serial) => pullApk(serial, app.package))],
       ['Chép tên', () => void withNotice('', async () => {
         await navigator.clipboard.writeText(app.package);
         return `Đã chép ${app.package}`;
       }, device.model), true],
     ];
+    if (app.pids.length > 0) more.splice(1, 0, ['Gắn project Frida vào app', () => runProject(app, true)]);
     const item = row(app.package, app.foreground ? `${state} · đang hiển thị` : state, actions, more);
     item.classList.toggle('foreground', app.foreground);
     return item;
@@ -321,6 +356,7 @@ function changeMode() {
   else void loadActive();
 }
 
+showProjects();
 for (const select of targets) select.onchange = () => setToolTarget(select.value);
 filter.oninput = withSystem.onchange = renderList;
 onlyRunning.onchange = $('#app-installed').onchange = processMode.onchange = changeMode;
@@ -332,6 +368,14 @@ $('#clear-app-filter').onclick = () => {
 for (const tab of ['apps', 'frida']) {
   $(`#${tab}-refresh`).onclick = $(`#${tab}-retry`).onclick = () => void loadActive();
 }
+$<HTMLFormElement>('#sms').onsubmit = (event) => {
+  event.preventDefault();
+  const { from, text } = Object.fromEntries(new FormData(event.target as HTMLFormElement));
+  void act('frida', 'Đang gửi SMS giả…', async (serial) => {
+    await invoke('send_sms', { serial, from, text });
+    return `Đã chuyển SMS giả từ ${from} cho điện thoại.`;
+  });
+};
 installForm.onsubmit = (event) => {
   event.preventDefault();
   const version = versionInput.value;

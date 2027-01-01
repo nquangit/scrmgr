@@ -68,6 +68,8 @@ export interface Screen {
 
 interface Options {
   quality: string;
+  keepAwake: boolean;
+  clipboard: boolean;
   ratio?: number;
   onQuality(quality: string): void;
   onResize(): void;
@@ -75,6 +77,7 @@ interface Options {
   onInput(message: Uint8Array): void;
   onZoom(): void;
   onMove(before: boolean): void;
+  onScreenshot(): void;
   onTools(trigger: HTMLButtonElement, fallback: HTMLElement): void;
   /** Runs when the session ends, whoever ended it. */
   onClose(error?: string): void;
@@ -82,7 +85,7 @@ interface Options {
 
 /** Resolves once the device is connected. */
 export async function openScreen(serial: string, options: Options): Promise<Screen> {
-  const { quality, onQuality, onClose, onResize, onInput, onZoom, onMove, onTools } = options;
+  const { quality, keepAwake, clipboard, onQuality, onClose, onResize, onInput, onZoom, onMove, onScreenshot, onTools } = options;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false })!;
   let control: ControlQueue | undefined;
@@ -165,7 +168,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
 
   let session: { id: number; name: string };
   try {
-    session = await invoke('start_session', { serial, quality: qualities[quality], packets });
+    session = await invoke('start_session', { serial, options: { ...qualities[quality], keepAwake, clipboard }, packets });
     if (ended) throw new Error(failure ?? 'Thiết bị đã đóng phiên ngay sau khi mở');
     opened = true;
   } catch (error) {
@@ -267,7 +270,16 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     summary.focus();
     onMove(before);
   };
-  items.append(overflow, qualityLabel, button('Chuyển lên trước', () => move(true)), button('Chuyển ra sau', () => move(false)));
+  const menuItem = (name: string, action: () => void) => button(name, () => {
+    menu.open = false;
+    summary.focus();
+    action();
+  });
+  items.append(overflow, qualityLabel,
+    menuItem('Chụp màn hình', onScreenshot),
+    menuItem('Tắt đèn màn hình điện thoại', () => input(protocol.setDisplayPower(false))),
+    menuItem('Bật đèn màn hình điện thoại', () => input(protocol.setDisplayPower(true))),
+    button('Chuyển lên trước', () => move(true)), button('Chuyển ra sau', () => move(false)));
   menu.append(summary, items);
   menu.ontoggle = () => {
     if (!menu.open) return;

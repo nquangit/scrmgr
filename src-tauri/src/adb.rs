@@ -135,6 +135,36 @@ impl Adb {
         }
         result.map(|()| ip)
     }
+
+    /// Closes every way to reach adb over the network. The phone then needs its cable.
+    pub fn disable_wifi(&self, serial: &str) -> Result<(), String> {
+        let tls = serial.contains("._adb-tls-connect.");
+        // Android 11+ wireless debugging. Turning it off ends the connection that asked for it.
+        if self.shell(serial, "settings get global adb_wifi_enabled")? == "1" {
+            let off = self.shell(serial, "settings put global adb_wifi_enabled 0");
+            if tls {
+                return Ok(());
+            }
+            off?;
+        }
+        self.run(&["-s", serial, "usb"])?;
+        if serial.contains(':') {
+            return Ok(());
+        }
+        // adbd restarts on the device, which takes a moment.
+        let mut port = Err("Không đọc lại được trạng thái sau khi tắt".into());
+        for _ in 0..5 {
+            sleep(Duration::from_secs(1));
+            port = self.shell(serial, "getprop service.adb.tcp.port");
+            if port.is_ok() {
+                break;
+            }
+        }
+        match port?.parse::<i32>() {
+            Ok(port) if port > 0 => Err(format!("Điện thoại vẫn mở adb ở cổng {port}")),
+            _ => Ok(()),
+        }
+    }
 }
 
 fn parse_devices(out: &str) -> Vec<Device> {
@@ -166,7 +196,7 @@ fn parse_id(out: &str) -> Option<String> {
 }
 
 /// Accepts `host` or `host:port`. Rejects anything adb could read as an option.
-fn parse_address(input: &str, default_port: Option<u16>) -> Result<String, String> {
+pub fn parse_address(input: &str, default_port: Option<u16>) -> Result<String, String> {
     let invalid = || "Địa chỉ phải có dạng 192.168.1.10:5555".to_string();
     let input = input.trim();
     let (host, port) = match input.split_once(':') {

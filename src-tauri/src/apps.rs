@@ -3,13 +3,13 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::ErrorKind,
+    io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
 use serde::Serialize;
 
-use crate::adb::Adb;
+use crate::{adb::Adb, frida::as_root};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct App {
@@ -41,6 +41,78 @@ pub fn launch(adb: &Adb, serial: &str, package: &str) -> Result<(), String> {
 pub fn stop(adb: &Adb, serial: &str, package: &str) -> Result<(), String> {
     check_package(package)?;
     adb.shell(serial, &format!("am force-stop {package}")).map(drop)
+}
+
+/// Saves the private folder of an app as a tar file. Returns whether every file could be read.
+pub fn pull_data(adb: &Adb, serial: &str, package: &str, downloads: &Path) -> Result<(PathBuf, bool), String> {
+    check_package(package)?;
+    as_root(adb, serial, &format!("ls -d /data/data/{package}"))?;
+    let (path, mut file) = create_file(downloads, &format!("{package}-data"), "tar")?;
+    let result = (|| {
+        // `adb shell` on Windows changes line endings. `exec-out` does not, but hides the exit code
+        // and would also end quietly when the cable is pulled, so the script reports the code itself.
+        let script = format!("tar -C /data/data -cf - {package} 2>/dev/null; echo {END_MARK}$?");
+        let script = format!("if [ $(id -u) = 0 ]; then {script}; else su -c '{script}'; fi");
+        let output = file.try_clone().map_err(|e| e.to_string())?;
+        let status = adb.command(&["-s", serial, "exec-out", &script]).stdout(output).status();
+        status.map_err(|e| format!("Không chạy được adb: {e}"))?;
+        cut_end_mark(&mut file).map_err(|e| format!("Không lấy được đủ dữ liệu của {package}: {e}"))
+    })();
+    match result {
+        Ok(code) => Ok((path, code == 0)),
+        Err(error) => {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            Err(error)
+        }
+    }
+}
+
+const END_MARK: &str = "scrcpy-manager-end:";
+
+/// Removes the mark from the end of the file and returns the exit code in it.
+fn cut_end_mark(file: &mut File) -> io::Result<i32> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let start = length.saturating_sub(64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    let missing = || io::Error::other("kết nối bị ngắt giữa chừng");
+    let at = tail.windows(END_MARK.len()).rposition(|bytes| bytes == END_MARK.as_bytes()).ok_or_else(missing)?;
+    let code = str::from_utf8(&tail[at + END_MARK.len()..]).ok().and_then(|code| code.trim().parse().ok()).ok_or_else(missing)?;
+    file.set_len(start + at as u64)?;
+    Ok(code)
+}
+
+/// Saves what the phone shows as a PNG file, in the phone's own resolution.
+pub fn screenshot(adb: &Adb, serial: &str, downloads: &Path) -> Result<PathBuf, String> {
+    let time = adb.shell(serial, "date +%Y%m%d-%H%M%S")?;
+    if !time.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Err(format!("Không đọc được giờ của điện thoại: {time}"));
+    }
+    let out = adb.command(&["-s", serial, "exec-out", "screencap -p"]).output();
+    let out = out.map_err(|e| format!("Không chạy được adb: {e}"))?;
+    // Phones with two displays print a warning first.
+    let png = out.stdout.windows(8).position(|bytes| bytes == b"\x89PNG\r\n\x1a\n").map(|at| &out.stdout[at..]);
+    let png = png.ok_or_else(|| {
+        format!("Điện thoại không chụp được màn hình: {}", String::from_utf8_lossy(&[out.stdout.clone(), out.stderr].concat()).trim())
+    })?;
+    let (path, mut file) = create_file(downloads, &format!("Screenshot-{time}"), "png")?;
+    file.write_all(png).map_err(|e| format!("Không ghi được {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Adds a number to the name rather than overwrite a file.
+fn create_file(directory: &Path, name: &str, extension: &str) -> Result<(PathBuf, File), String> {
+    let mut path = directory.join(format!("{name}.{extension}"));
+    for number in 2.. {
+        match File::options().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => path = directory.join(format!("{name} ({number}).{extension}")),
+            Err(e) => return Err(format!("Không tạo được {}: {e}", path.display())),
+        }
+    }
+    unreachable!()
 }
 
 pub fn pull_apk(adb: &Adb, serial: &str, package: &str, downloads: &Path) -> Result<PathBuf, String> {
@@ -147,7 +219,7 @@ pub fn install(adb: &Adb, serial: &str, paths: Vec<PathBuf>) -> Result<String, S
 }
 
 /// Package names reach the device shell, so nothing but their own alphabet may pass.
-fn check_package(package: &str) -> Result<(), String> {
+pub fn check_package(package: &str) -> Result<(), String> {
     let valid = package.starts_with(|c: char| c.is_ascii_alphabetic())
         && package.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_');
     valid.then_some(()).ok_or_else(|| format!("Tên package không hợp lệ: {package}"))
@@ -196,6 +268,27 @@ fn parse(out: &str) -> Option<Vec<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuts_the_end_mark_and_notices_a_broken_copy() {
+        let directory = std::env::temp_dir();
+        let name = format!("scrcpy-manager-test-{}", std::process::id());
+        let (path, mut file) = create_file(&directory, &name, "tar").unwrap();
+        let (second, _) = create_file(&directory, &name, "tar").unwrap();
+        assert_ne!(path, second);
+
+        file.write_all(&[0xff; 100]).unwrap();
+        assert!(cut_end_mark(&mut file).is_err());
+        file.write_all(format!("{END_MARK}1\n").as_bytes()).unwrap();
+        assert_eq!(cut_end_mark(&mut file).unwrap(), 1);
+        assert_eq!(fs::read(&path).unwrap(), [0xff; 100]);
+
+        file.set_len(0).unwrap();
+        assert!(cut_end_mark(&mut file).is_err());
+        drop(file);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(second).unwrap();
+    }
 
     #[test]
     fn reads_all_package_apks_and_rejects_bad_names() {

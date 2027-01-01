@@ -57,6 +57,8 @@
               <option value="4">4 cột</option>
             </select>
           </label>
+          <label class="inline" title="Điện thoại không tự khoá khi màn hình của nó đang mở ở đây"><input id="keep-awake" type="checkbox" /> Giữ máy thức</label>
+          <label class="inline" title="Chép clipboard của điện thoại sang máy tính mỗi khi nó đổi"><input id="clipboard" type="checkbox" /> Nhận clipboard</label>
         </header>
         <div id="screen-choices" role="group" aria-label="Chọn màn hình" hidden></div>
         <div id="screens">
@@ -70,6 +72,7 @@
       <section class="tab" id="tab-devices">
         <header class="tab-header">
           <h1>Thiết bị</h1>
+          <label class="inline">Proxy Burp <input id="proxy-address" placeholder="127.0.0.1:8080" autocomplete="off" spellcheck="false" /></label>
           <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối</button>
         </header>
         <div class="tab-scroll">
@@ -132,6 +135,20 @@
               <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
               <button data-device-action disabled>Tải và cài</button>
             </form>
+            <form id="sms">
+              <h2>SMS giả</h2>
+              <p>Làm điện thoại nhận một tin nhắn, không qua nhà mạng. Cần frida-server đang chạy.</p>
+              <label>Số gửi <input name="from" type="tel" placeholder="+84901234567" pattern="\+?[0-9]{1,20}" title="Chỉ gồm chữ số, có thể bắt đầu bằng +" required /></label>
+              <label>Nội dung, tối đa 70 ký tự <input name="text" maxlength="70" autocomplete="off" required /></label>
+              <button data-device-action disabled>Gửi vào máy</button>
+            </form>
+            <section id="frida-project">
+              <label>Thư mục project TypeScript
+                <input id="project-folder" list="project-folders" placeholder="D:\frida\my-project" spellcheck="false" />
+              </label>
+              <datalist id="project-folders"></datalist>
+              <p>Để chạy, vào tab Ứng dụng, mở menu ⋯ của app rồi chọn “Chạy project Frida”. Project cần có lệnh <code>npm run dev</code>, như project tạo bằng f-kit.</p>
+            </section>
           </div>
         </div>
       </section>

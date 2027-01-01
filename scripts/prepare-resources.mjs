@@ -1,8 +1,8 @@
-// Builds scrcpy-server from vendor/scrcpy and copies adb into src-tauri/resources.
+// Builds scrcpy-server from vendor/scrcpy and the Frida scripts from agents/, and copies adb, into src-tauri/resources.
 // Port of vendor/scrcpy/server/build_without_gradle.sh, which does not run on Windows.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
 const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
@@ -68,6 +68,9 @@ const resources = join(root, 'src-tauri/resources');
 mkdirSync(resources, { recursive: true });
 renameSync(join(out, 'server.zip'), join(resources, 'scrcpy-server'));
 copyFileSync(join(root, 'vendor/scrcpy/LICENSE'), join(resources, 'scrcpy-LICENSE.txt')); // required to redistribute the server
+for (const file of filesIn(join(root, 'agents'), '.ts')) {
+  run(process.execPath, [join(root, 'node_modules/frida-compile/dist/cli.js'), file, '-c', '-o', join(resources, `frida-${basename(file, '.ts')}.js`)]);
+}
 const adbFiles = process.platform === 'win32' ? ['adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll'] : ['adb'];
 for (const f of adbFiles) {
   const from = join(sdk, 'platform-tools', f);
@@ -75,4 +78,4 @@ for (const f of adbFiles) {
   // A running adb daemon locks these files, so leave identical copies alone.
   if (!existsSync(to) || !readFileSync(from).equals(readFileSync(to))) copyFileSync(from, to);
 }
-console.log(`scrcpy-server ${version} and adb are in ${resources}`);
+console.log(`scrcpy-server ${version}, the Frida scripts and adb are in ${resources}`);

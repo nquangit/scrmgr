@@ -25,11 +25,15 @@ const MAX_CLIPBOARD: usize = 1 << 18;
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Quality {
+pub struct Options {
     /// Longest side in pixels, 0 for the native size.
     max_size: u16,
     bit_rate: u32,
     max_fps: u16,
+    /// Keeps the phone from locking while the session runs. Changes no setting on it.
+    keep_awake: bool,
+    /// Sends the phone's clipboard to this computer whenever it changes.
+    clipboard: bool,
 }
 
 pub struct Session {
@@ -43,7 +47,7 @@ impl Session {
         adb: &Adb,
         serial: &str,
         scid: u32,
-        quality: &Quality,
+        options: &Options,
         mut on_packet: impl FnMut(Vec<u8>) -> bool + Send + 'static,
         mut on_clipboard: impl FnMut(String) + Send + 'static,
         on_end: impl FnOnce() + Send + 'static,
@@ -56,7 +60,7 @@ impl Session {
         let socket = format!("localabstract:scrcpy_{scid:08x}");
         // A forward tunnel also works over Wi-Fi on Android versions where `adb reverse` does not.
         let port = adb.run(&["-s", serial, "forward", "tcp:0", &socket])?;
-        let connected = connect(adb, serial, scid, quality, &jar, &port);
+        let connected = connect(adb, serial, scid, options, &jar, &port);
         // Established connections survive the removal.
         let _ = adb.run(&["-s", serial, "forward", "--remove", &format!("tcp:{port}")]);
         let Connection { mut server, mut video, control, name } = connected?;
@@ -123,18 +127,21 @@ fn connect(
     adb: &Adb,
     serial: &str,
     scid: u32,
-    quality: &Quality,
+    options: &Options,
     jar: &str,
     port: &str,
 ) -> Result<Connection, String> {
     let port: u16 = port.parse().map_err(|_| format!("adb forward trả về: {port}"))?;
     let (classpath, scid) = (format!("CLASSPATH={jar}"), format!("scid={scid:08x}"));
-    let max_size = format!("max_size={}", quality.max_size);
-    let bit_rate = format!("video_bit_rate={}", quality.bit_rate);
-    let max_fps = format!("max_fps={}", quality.max_fps);
+    let max_size = format!("max_size={}", options.max_size);
+    let bit_rate = format!("video_bit_rate={}", options.bit_rate);
+    let max_fps = format!("max_fps={}", options.max_fps);
+    let keep_active = format!("keep_active={}", options.keep_awake);
+    let clipboard = format!("clipboard_autosync={}", options.clipboard);
     let args = [
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server", SERVER_VERSION,
         &scid, "log_level=info", "tunnel_forward=true", "audio=false", &max_size, &bit_rate, &max_fps,
+        &keep_active, &clipboard,
     ];
     let mut server = adb
         .command(&args)
