@@ -3,6 +3,8 @@ name = "scrcpy-manager"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
+description = "Mirror and control multiple Android devices in one window, with app and frida-server tools"
+repository = "https://github.com/nquangit/scrmgr"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

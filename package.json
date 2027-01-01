@@ -2,6 +2,9 @@
   "name": "scrcpy-manager",
   "private": true,
   "version": "0.1.0",
+  "description": "Mirror and control multiple Android devices in one window, with app and frida-server tools",
+  "homepage": "https://github.com/nquangit/scrmgr#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/nquangit/scrmgr.git" },
   "type": "module",
   "scripts": {
     "prepare-resources": "node scripts/prepare-resources.mjs",
