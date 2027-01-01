@@ -12,15 +12,6 @@ const keyCodes: Record<string, number> = {
 const META_SHIFT = 0x1;
 const META_CTRL = 0x1000;
 
-const buttons: [label: string, title: string, code: number][] = [
-  ['◁', 'Quay lại', Key.Back],
-  ['○', 'Màn hình chính', Key.Home],
-  ['□', 'Ứng dụng gần đây', Key.Recents],
-  ['−', 'Giảm âm lượng', Key.VolumeDown],
-  ['+', 'Tăng âm lượng', Key.VolumeUp],
-  ['Nguồn', 'Nút nguồn', Key.Power],
-];
-
 // Beyond this many undecoded frames, latency is worse than a jump to the next key frame.
 const MAX_QUEUED_FRAMES = 30;
 
@@ -67,18 +58,27 @@ export const qualities: Record<string, { label: string; maxSize: number; bitRate
 
 export interface Screen {
   element: HTMLElement;
+  zoomButton: HTMLButtonElement;
+  readonly ratio: number;
+  setVisible(visible: boolean): void;
   close(): void;
 }
 
 interface Options {
   quality: string;
+  ratio?: number;
   onQuality(quality: string): void;
+  onResize(): void;
+  onZoom(): void;
+  onMove(before: boolean): void;
+  onTools(trigger: HTMLButtonElement, fallback: HTMLElement): void;
   /** Runs when the session ends, whoever ended it. */
   onClose(error?: string): void;
 }
 
 /** Resolves once the device is connected. */
-export async function openScreen(serial: string, { quality, onQuality, onClose }: Options): Promise<Screen> {
+export async function openScreen(serial: string, options: Options): Promise<Screen> {
+  const { quality, onQuality, onClose, onResize, onZoom, onMove, onTools } = options;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false })!;
   let control: ControlQueue | undefined;
@@ -86,17 +86,28 @@ export async function openScreen(serial: string, { quality, onQuality, onClose }
 
   let config = new Uint8Array();
   let waitingForKey = true;
+  let visible = false;
+  let skippedFrame = false;
+  let hasFrame = false;
   let failure: string | undefined;
   let opened = false;
   let ended = false;
   const decoder = new VideoDecoder({
     output(frame) {
-      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+      if (!visible) {
+        skippedFrame = true;
+        frame.close();
+        return;
+      }
+      const resized = !hasFrame || canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
+      if (resized) {
         canvas.width = frame.displayWidth;
         canvas.height = frame.displayHeight;
+        hasFrame = true;
       }
       context.drawImage(frame, 0, 0);
       frame.close();
+      if (resized) onResize();
     },
     error(error) {
       failure = `Không giải mã được video: ${error.message}`;
@@ -119,6 +130,10 @@ export async function openScreen(serial: string, { quality, onQuality, onClose }
       decoder.configure({ codec: protocol.avcCodec(config), optimizeForLatency: true });
       waitingForKey = true;
     } else if (packet.kind === 'frame') {
+      if (!visible) {
+        skippedFrame = true;
+        return;
+      }
       if (!waitingForKey && decoder.decodeQueueSize > MAX_QUEUED_FRAMES) {
         waitingForKey = true;
         send(protocol.resetVideo());
@@ -157,12 +172,18 @@ export async function openScreen(serial: string, { quality, onQuality, onClose }
 
   const element = document.createElement('section');
   element.className = 'screen';
+  element.dataset.serial = serial;
   element.setAttribute('aria-label', session.name);
-  const button = (label: string, title: string, action: () => void) => {
+  const icon = (path: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
+  const label = (control: HTMLElement, name: string) => {
+    control.title = name;
+    control.setAttribute('aria-label', name);
+  };
+  const button = (name: string, action: () => void, path?: string) => {
     const b = document.createElement('button');
-    b.textContent = label;
-    b.title = title;
-    b.setAttribute('aria-label', title);
+    if (path) b.innerHTML = icon(path);
+    else b.textContent = name;
+    label(b, name);
     b.onclick = action;
     return b;
   };
@@ -170,28 +191,121 @@ export async function openScreen(serial: string, { quality, onQuality, onClose }
   const title = document.createElement('h2');
   title.textContent = session.name;
   title.title = serial;
-  const zoom = button('⤢', 'Phóng to hoặc thu nhỏ', () => {
-    element.parentElement?.classList.toggle('zoomed', element.classList.toggle('zoom'));
-  });
-  const select = document.createElement('select');
-  select.title = 'Chất lượng hình';
-  select.setAttribute('aria-label', select.title);
-  select.append(...Object.entries(qualities).map(([value, { label }]) => new Option(label, value, false, value === quality)));
-  select.onchange = () => onQuality(select.value);
+  const zoomButton = button('Xem một máy', onZoom, 'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4');
+  zoomButton.setAttribute('aria-pressed', 'false');
   header.draggable = true;
-  header.append(title, select, zoom, button('✕', 'Đóng màn hình', close));
+  header.append(title, zoomButton, button('Đóng màn hình', close, 'm6 6 12 12M18 6 6 18'));
+
   const view = document.createElement('div');
   view.className = 'view';
   canvas.tabIndex = 0;
-  canvas.setAttribute('aria-label', `Màn hình ${session.name}`);
-  view.append(canvas);
+  const hint = document.createElement('span');
+  hint.className = 'keyboard-hint';
+  hint.textContent = 'F6 để thoát bàn phím';
+  hint.setAttribute('aria-hidden', 'true');
+  canvas.setAttribute('aria-label', `Màn hình ${session.name}. ${hint.textContent}`);
+  view.append(canvas, hint);
+
+  const back = button('Quay lại', () => pressKey(Key.Back), 'm10 6-6 6 6 6M4 12h16');
+  const extra: [name: string, action: () => void, path: string][] = [
+    ['Giảm âm lượng', () => pressKey(Key.VolumeDown), 'M3 9h4l5-4v14l-5-4H3zM16 12h5'],
+    ['Tăng âm lượng', () => pressKey(Key.VolumeUp), 'M3 9h4l5-4v14l-5-4H3zM16 12h6m-3-3v6'],
+    ['Xoay màn hình', () => send(protocol.rotateDevice()), 'M20 8a8 8 0 1 0 0 8m0-13v5h-5'],
+    ['Nguồn', () => pressKey(Key.Power), 'M12 3v9m5-6a8 8 0 1 1-10 0'],
+  ];
+  const menu = document.createElement('details');
+  menu.className = 'action-menu screen-menu';
+  const summary = document.createElement('summary');
+  summary.innerHTML = icon('M5 12h.1m6.9 0h.1m6.9 0h.1');
+  label(summary, 'Điều khiển khác');
+  const items = document.createElement('div');
+  items.className = 'menu-items';
+  const overflow = document.createElement('div');
+  overflow.className = 'compact-actions';
+  const toolsPath = 'm13 3-8 11h6l-1 7 9-11h-6l1-7z';
+  const toolsButton = button('Công cụ nhanh', () => onTools(toolsButton, summary), toolsPath);
+  const toolsItem = button('Công cụ nhanh', () => {
+    menu.open = false;
+    onTools(toolsItem, summary);
+  }, toolsPath);
+  toolsButton.className = 'quick-tools';
+  for (const trigger of [toolsButton, toolsItem]) {
+    trigger.setAttribute('aria-controls', 'drawer');
+    trigger.setAttribute('aria-expanded', 'false');
+  }
+  header.insertBefore(toolsButton, zoomButton);
+  toolsItem.append('Công cụ nhanh');
+  overflow.append(toolsItem);
+  for (const [name, action, path] of extra) {
+    const item = button(name, () => {
+      menu.open = false;
+      summary.focus();
+      action();
+    }, path);
+    item.append(name);
+    overflow.append(item);
+  }
+  const qualityLabel = document.createElement('label');
+  qualityLabel.textContent = 'Chất lượng hình';
+  const select = document.createElement('select');
+  select.append(...Object.entries(qualities).map(([value, { label }]) => new Option(label, value, false, value === quality)));
+  select.onchange = () => onQuality(select.value);
+  qualityLabel.append(select);
+  const move = (before: boolean) => {
+    menu.open = false;
+    summary.focus();
+    onMove(before);
+  };
+  items.append(overflow, qualityLabel, button('Chuyển lên trước', () => move(true)), button('Chuyển ra sau', () => move(false)));
+  menu.append(summary, items);
+  menu.ontoggle = () => {
+    if (!menu.open) return;
+    const anchor = summary.getBoundingClientRect();
+    const { width, height } = items.getBoundingClientRect();
+    const side = element.classList.contains('side');
+    const left = side ? anchor.left - width - 4 : anchor.right - width;
+    const top = side ? anchor.bottom - height : anchor.top - height - 4;
+    items.style.left = `${Math.max(6, Math.min(left, innerWidth - width - 6))}px`;
+    items.style.top = `${Math.max(6, Math.min(top, innerHeight - height - 6))}px`;
+  };
+
   const footer = document.createElement('footer');
   footer.append(
-    ...buttons.map(([label, name, code]) => button(label, name, () => pressKey(code))),
-    button('⟳', 'Xoay màn hình', () => send(protocol.rotateDevice())),
+    back,
+    button('Màn hình chính', () => pressKey(Key.Home), 'm3 10 9-7 9 7M5 9v11h14V9m-9 11v-6h4v6'),
+    button('Ứng dụng gần đây', () => pressKey(Key.Recents), 'M4 5h11v14H4zm14 1v12m3-10v8'),
+    ...extra.map(([name, action, path]) => {
+      const control = button(name, action, path);
+      control.className = 'extra-control';
+      return control;
+    }),
+    menu,
   );
   element.append(header, view, footer);
-  return { element, close };
+  element.onkeydown = (event) => {
+    if (event.key !== 'F6') return;
+    if (event.target === canvas) {
+      event.preventDefault();
+      back.focus();
+    } else if (event.target instanceof HTMLButtonElement || event.target === summary) {
+      event.preventDefault();
+      menu.open = false;
+      canvas.focus();
+    }
+  };
+  return {
+    element, zoomButton, close,
+    get ratio() { return hasFrame ? canvas.width / canvas.height : options.ratio ?? 0.45; },
+    setVisible(next) {
+      if (visible === next) return;
+      visible = next;
+      if (visible && skippedFrame) {
+        waitingForKey = true;
+        skippedFrame = false;
+        send(protocol.resetVideo());
+      }
+    },
+  };
 }
 
 type Send = (message: Uint8Array) => void;

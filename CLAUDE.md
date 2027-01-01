@@ -54,6 +54,12 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ.
 - `adb connect` trả mã thoát 0 cả khi thất bại, nên `adb.rs` phải đọc nội dung đầu ra.
 
+- **Bốn tab** (Màn hình, Thiết bị, Ứng dụng, Frida) chỉ được ẩn/hiện bằng `hidden`. Không gỡ phần tử màn hình khi chuyển tab, vì phiên vẫn đang chạy.
+- **Bố cục màn hình:** `layout.ts` tính kích thước ảnh sao cho các máy có diện tích gần bằng nhau, `layout()` trong `main.ts` áp dụng. Header và hàng nút có kích thước cố định lấy từ hằng số trong `layout.ts`. Chế độ tự động chuyển sang xem một máy khi có ảnh hẹp hơn 150 px.
+- **Màn hình bị ẩn** (`setVisible(false)`) bỏ khung hình nhưng vẫn đọc gói config. Khi hiện lại, chỉ xin key frame nếu đã bỏ khung.
+- **Thiết bị đích** của Ứng dụng và Frida nằm trong `tools.ts`, chỉ đổi khi người dùng chọn. Máy bị ngắt thì vẫn giữ lựa chọn. Thao tác phải dùng serial chụp lúc bấm.
+- **Thông báo** đi qua `notice.ts`: mỗi việc một thẻ, lỗi giữ tới khi người dùng đóng. File này cũng ghi danh sách Hoạt động (50 việc gần nhất, chỉ trong bộ nhớ).
+- **Drawer** (`drawer.ts`) mỗi lúc một nội dung: công cụ nhanh của một máy, Kết nối, Hoạt động. Công cụ nhanh gắn với máy đã mở nó, không đổi thiết bị đích. Mọi thao tác app/Frida đi qua `actOnToolDevice` để khoá theo serial ở cả drawer lẫn tab.
 - **Cấu hình và thiết bị đã nhớ** nằm trong `localStorage` (`src/store.ts`), khoá theo serial. Bản dev và bản release có origin khác nhau nên không dùng chung.
 - **Đổi chất lượng** nghĩa là mở phiên mới, thay vào chỗ cũ, rồi mới đóng phiên cũ. Vì vậy một thiết bị có thể có hai phiên trong chốc lát, và `onClose` chỉ được xoá phiên của chính nó.
 - **Clipboard:** server tự báo khi clipboard điện thoại đổi, Rust ghi vào clipboard máy tính (webview chỉ ghi được khi có focus). Chiều ngược lại đi qua Ctrl+V. Android không cho đọc clipboard khi máy đang khoá.

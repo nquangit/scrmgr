@@ -7,67 +7,178 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <aside>
-      <h1>Thiết bị</h1>
-      <ul id="devices"></ul>
-      <p id="no-devices">Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc kết nối qua Wi-Fi bên dưới.</p>
+    <nav class="rail" aria-label="Điều hướng chính">
+      <button data-tab="screens" aria-controls="tab-screens">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+        Màn hình <span id="screen-count" class="rail-badge" hidden></span>
+      </button>
+      <button data-tab="devices" aria-controls="tab-devices" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+        Thiết bị
+      </button>
+      <button data-tab="apps" aria-controls="tab-apps">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        Ứng dụng
+      </button>
+      <button data-tab="frida" aria-controls="tab-frida">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></svg>
+        Frida
+      </button>
+      <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4M6 11a6 6 0 0 0 6 6"/></svg>
+        Kết nối
+      </button>
+      <button data-drawer="activity" aria-controls="drawer" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
+        Hoạt động <span id="activity-count" class="rail-badge" hidden></span>
+      </button>
+    </nav>
 
-      <label>Bố cục
-        <select id="layout">
-          <option value="auto">Tự động</option>
-          <option value="row">Một hàng</option>
-          <option value="1">1 cột</option>
-          <option value="2">2 cột</option>
-          <option value="3">3 cột</option>
-          <option value="4">4 cột</option>
-        </select>
-      </label>
+    <main>
+      <section class="tab" id="tab-screens" hidden>
+        <header class="tab-header">
+          <h1>Màn hình</h1>
+          <label class="inline">Bố cục
+            <select id="layout">
+              <option value="auto">Tự động</option>
+              <option value="row">Một hàng</option>
+              <option value="1">1 cột</option>
+              <option value="2">2 cột</option>
+              <option value="3">3 cột</option>
+              <option value="4">4 cột</option>
+            </select>
+          </label>
+        </header>
+        <div id="screen-choices" role="group" aria-label="Chọn màn hình" hidden></div>
+        <div id="screens">
+          <div id="no-screens">
+            <p>Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
+            <button class="primary" data-go-devices>Chọn thiết bị</button>
+          </div>
+        </div>
+      </section>
 
-      <form id="connect">
-        <h2>Kết nối Wi-Fi</h2>
-        <label>Địa chỉ <input name="address" placeholder="192.168.1.10:5555" required /></label>
-        <button>Kết nối</button>
-      </form>
+      <section class="tab" id="tab-devices">
+        <header class="tab-header">
+          <h1>Thiết bị</h1>
+          <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối</button>
+        </header>
+        <div class="tab-scroll">
+          <div class="content">
+            <div id="no-devices">
+              <p>Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc mở Kết nối để dùng Wi-Fi.</p>
+              <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối</button>
+            </div>
+            <section class="device-group" hidden><h2>Sẵn sàng</h2><ul id="devices-ready" class="rows"></ul></section>
+            <section class="device-group" hidden><h2>Cần xử lý</h2><ul id="devices-issues" class="rows"></ul></section>
+            <section class="device-group" hidden><h2>Đã nhớ</h2><ul id="devices-saved" class="rows"></ul></section>
+          </div>
+        </div>
+      </section>
 
-      <details>
-        <summary>Ghép nối bằng mã (Android 11+)</summary>
-        <form id="pair">
-          <p>Trên điện thoại, mở Gỡ lỗi không dây rồi chọn Ghép nối thiết bị bằng mã.</p>
-          <label>Địa chỉ ghép nối <input name="address" placeholder="192.168.1.10:37099" required /></label>
-          <label>Mã 6 số <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required /></label>
-          <button>Ghép nối</button>
-        </form>
-      </details>
-      <p id="status" role="status"></p>
-    </aside>
+      <section class="tab" id="tab-apps" hidden>
+        <header class="tab-header">
+          <h1>Ứng dụng</h1>
+          <label class="inline">Thiết bị đích <select id="apps-target"></select></label>
+          <button id="apps-refresh" data-device-action disabled>Làm mới</button>
+        </header>
+        <div class="tab-scroll">
+          <div class="content">
+            <div class="app-filters">
+              <input id="app-filter" type="search" placeholder="Lọc theo package" aria-label="Lọc theo package" />
+              <fieldset class="segmented" aria-label="Chế độ danh sách ứng dụng">
+                <label><input id="app-running" name="app-mode" type="radio" checked /><span>Đang chạy</span></label>
+                <label><input id="app-installed" name="app-mode" type="radio" /><span>Đã cài</span></label>
+              </fieldset>
+              <label class="inline"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
+            </div>
+            <div id="apps-state" class="list-state">
+              <p role="status"></p>
+              <button data-go-devices hidden>Chọn thiết bị</button>
+              <button id="apps-retry" data-device-action hidden>Thử lại</button>
+              <button id="clear-app-filter" hidden>Xoá bộ lọc</button>
+            </div>
+            <ul id="apps" class="rows"></ul>
+          </div>
+        </div>
+      </section>
 
-    <main id="screens">
-      <p id="no-screens">Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
+      <section class="tab" id="tab-frida" hidden>
+        <header class="tab-header">
+          <h1>Frida</h1>
+          <label class="inline">Thiết bị đích <select id="frida-target"></select></label>
+          <button id="frida-refresh" data-device-action disabled>Làm mới</button>
+        </header>
+        <div class="tab-scroll">
+          <div class="content">
+            <p id="frida-host" hidden></p>
+            <div id="frida-state" class="list-state">
+              <p role="status"></p>
+              <button data-go-devices hidden>Chọn thiết bị</button>
+              <button id="frida-retry" data-device-action hidden>Thử lại</button>
+            </div>
+            <ul id="frida" class="rows"></ul>
+            <form id="frida-install">
+              <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
+              <button data-device-action disabled>Tải và cài</button>
+            </form>
+          </div>
+        </div>
+      </section>
     </main>
 
-    <aside id="tools" hidden>
+    <aside id="drawer" aria-labelledby="drawer-title" hidden>
       <header>
-        <h1></h1>
-        <button id="tools-close" title="Đóng công cụ" aria-label="Đóng công cụ">✕</button>
+        <div>
+          <h2 id="drawer-title" tabindex="-1"></h2>
+          <p id="drawer-serial" hidden></p>
+        </div>
+        <button id="drawer-close" type="button" aria-label="Đóng ngăn bên">✕</button>
       </header>
-      <section>
-        <h2>Frida</h2>
-        <p id="frida-host"></p>
-        <ul id="frida"></ul>
-        <form id="frida-install">
-          <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
-          <button>Tải và cài</button>
-        </form>
-      </section>
-      <section>
-        <h2>Ứng dụng</h2>
-        <label>Lọc theo package <input id="app-filter" type="search" /></label>
-        <label class="check"><input id="app-running" type="checkbox" checked /> Chỉ app đang chạy</label>
-        <label class="check"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
-        <button id="tools-refresh">Làm mới</button>
-        <ul id="apps"></ul>
-      </section>
+      <div class="drawer-body">
+        <div id="drawer-connect" hidden>
+          <p>Để kết nối qua USB, cắm cáp và bật Gỡ lỗi USB trên điện thoại.</p>
+          <div class="connection-forms">
+            <form id="connect">
+              <h2>Kết nối Wi-Fi</h2>
+              <label>Địa chỉ <input name="address" placeholder="192.168.1.10:5555" required /></label>
+              <button>Kết nối</button>
+            </form>
+            <form id="pair">
+              <h2>Ghép nối bằng mã (Android 11+)</h2>
+              <p>Trên điện thoại, mở Gỡ lỗi không dây rồi chọn Ghép nối thiết bị bằng mã.</p>
+              <label>Địa chỉ ghép nối <input name="address" placeholder="192.168.1.10:37099" required /></label>
+              <label>Mã 6 số <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required /></label>
+              <button>Ghép nối</button>
+            </form>
+          </div>
+        </div>
+        <div id="drawer-activity" hidden>
+          <p id="activity-empty">Chưa có hoạt động nào</p>
+          <ul id="activity-list" class="rows"></ul>
+        </div>
+        <div id="drawer-device" hidden>
+          <p id="quick-disconnected" class="warn" role="status" hidden></p>
+          <button id="quick-refresh" type="button">Làm mới</button>
+          <section>
+            <h2>Đang hiển thị</h2>
+            <div id="quick-app" aria-live="polite"></div>
+          </section>
+          <section>
+            <h2>Frida</h2>
+            <div id="quick-frida" aria-live="polite"></div>
+          </section>
+          <section>
+            <h2>Mở đầy đủ</h2>
+            <div class="actions">
+              <button id="quick-open-apps" type="button">Ứng dụng</button>
+              <button id="quick-open-frida" type="button">Frida</button>
+            </div>
+          </section>
+        </div>
+      </div>
     </aside>
+    <div id="notices" aria-label="Thông báo" aria-live="polite" aria-relevant="additions text"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

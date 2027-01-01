@@ -14,7 +14,7 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 
 **Screen mirroring and control**
 
-- Several Android screens side by side, with automatic, single-row or 1–4 column layouts. Drag to reorder, or zoom in on one.
+- Several Android screens side by side, with automatic, single-row or 1–4 column layouts. Drag to reorder, or view one at a time.
 - Touch, scroll, keyboard, navigation, volume, power and rotation.
 - Four quality presets per device, from 720p at 30 fps to native resolution at 60 fps.
 - Clipboard sync in both directions, and Unicode text input.
@@ -52,7 +52,7 @@ Audio forwarding and screen recording are not supported.
 
 To go wireless, open the device's **⋯** menu, click **Chuyển sang Wi-Fi** (Switch to Wi-Fi) and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
 
-For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a device, or use the tabs on the left.
+For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a device, or use the tabs on the left. The lightning button on a screen opens quick tools for that device: stop or restart the current app, and start or stop Frida.
 
 ## Mouse and keyboard
 
@@ -64,6 +64,8 @@ For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a devi
 | Wheel | Scroll |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste the computer's clipboard |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd>…<kbd>Z</kbd> | Sent to the device |
+| <kbd>F6</kbd> | Move the keyboard between the device and its buttons |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>4</kbd> | Switch tabs |
 
 ## Build from source
 
