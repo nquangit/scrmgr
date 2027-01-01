@@ -21,8 +21,16 @@ const H264: u32 = 0x6832_3634;
 const MAX_PACKET: usize = 32 << 20;
 const DEVICE_NAME_LEN: usize = 64;
 
-// shortcut: one fixed quality for every screen, make it a setting when someone needs sharper or lighter video.
-const VIDEO_OPTIONS: [&str; 2] = ["max_size=1280", "video_bit_rate=4000000"];
+const MAX_CLIPBOARD: usize = 1 << 18;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Quality {
+    /// Longest side in pixels, 0 for the native size.
+    max_size: u16,
+    bit_rate: u32,
+    max_fps: u16,
+}
 
 pub struct Session {
     control: Sender<Vec<u8>>,
@@ -35,7 +43,9 @@ impl Session {
         adb: &Adb,
         serial: &str,
         scid: u32,
+        quality: &Quality,
         mut on_packet: impl FnMut(Vec<u8>) -> bool + Send + 'static,
+        mut on_clipboard: impl FnMut(String) + Send + 'static,
         on_end: impl FnOnce() + Send + 'static,
     ) -> Result<(Self, String), String> {
         // The server deletes its own jar on exit, so each session pushes its own copy.
@@ -46,7 +56,7 @@ impl Session {
         let socket = format!("localabstract:scrcpy_{scid:08x}");
         // A forward tunnel also works over Wi-Fi on Android versions where `adb reverse` does not.
         let port = adb.run(&["-s", serial, "forward", "tcp:0", &socket])?;
-        let connected = connect(adb, serial, scid, &jar, &port);
+        let connected = connect(adb, serial, scid, quality, &jar, &port);
         // Established connections survive the removal.
         let _ = adb.run(&["-s", serial, "forward", "--remove", &format!("tcp:{port}")]);
         let Connection { mut server, mut video, control, name } = connected?;
@@ -68,8 +78,15 @@ impl Session {
                 }
             }
         });
-        // Device messages are unused, but an unread socket would eventually block the server.
-        spawn(move || io::copy(&mut control_in, &mut io::sink()));
+        spawn(move || {
+            while let Ok(message) = read_device_message(&mut control_in) {
+                if let Some(text) = message {
+                    on_clipboard(text);
+                }
+            }
+            // An unread socket would eventually block the server.
+            let _ = io::copy(&mut control_in, &mut io::sink());
+        });
         spawn(move || {
             while let Ok(packet) = read_packet(&mut video) {
                 if !on_packet(packet) {
@@ -102,14 +119,23 @@ struct Connection {
     name: String,
 }
 
-fn connect(adb: &Adb, serial: &str, scid: u32, jar: &str, port: &str) -> Result<Connection, String> {
+fn connect(
+    adb: &Adb,
+    serial: &str,
+    scid: u32,
+    quality: &Quality,
+    jar: &str,
+    port: &str,
+) -> Result<Connection, String> {
     let port: u16 = port.parse().map_err(|_| format!("adb forward trả về: {port}"))?;
     let (classpath, scid) = (format!("CLASSPATH={jar}"), format!("scid={scid:08x}"));
-    let mut args = vec![
+    let max_size = format!("max_size={}", quality.max_size);
+    let bit_rate = format!("video_bit_rate={}", quality.bit_rate);
+    let max_fps = format!("max_fps={}", quality.max_fps);
+    let args = [
         "-s", serial, "shell", &classpath, "app_process", "/", "com.genymobile.scrcpy.Server", SERVER_VERSION,
-        &scid, "log_level=info", "tunnel_forward=true", "audio=false", "clipboard_autosync=false",
+        &scid, "log_level=info", "tunnel_forward=true", "audio=false", &max_size, &bit_rate, &max_fps,
     ];
-    args.extend(VIDEO_OPTIONS);
     let mut server = adb
         .command(&args)
         .stdout(Stdio::piped())
@@ -195,6 +221,28 @@ fn read_packet(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(packet)
 }
 
+/// Returns the text of a clipboard message and `None` for the other types.
+fn read_device_message(stream: &mut impl Read) -> io::Result<Option<String>> {
+    let mut kind = [0; 1];
+    stream.read_exact(&mut kind)?;
+    match kind[0] {
+        0 => {
+            let mut size = [0; 4];
+            stream.read_exact(&mut size)?;
+            let size = u32::from_be_bytes(size) as usize;
+            if size > MAX_CLIPBOARD {
+                return Err(io::Error::other("clipboard too large"));
+            }
+            let mut text = vec![0; size];
+            stream.read_exact(&mut text)?;
+            Ok(Some(String::from_utf8_lossy(&text).into_owned()))
+        }
+        // Clipboard acknowledgement: a 64-bit sequence number.
+        1 => stream.read_exact(&mut [0; 8]).map(|()| None),
+        _ => Err(io::Error::other("unknown device message")),
+    }
+}
+
 /// Closed sockets normally end the server, but a sleeping device may not notice them.
 fn stop_server(server: &mut Child) {
     for _ in 0..10 {
@@ -219,6 +267,15 @@ mod tests {
         assert_eq!(read_packet(&mut stream).unwrap(), session);
         assert_eq!(read_packet(&mut stream).unwrap(), frame);
         assert!(read_packet(&mut stream).is_err());
+    }
+
+    #[test]
+    fn reads_device_messages() {
+        let mut stream = &b"\x01\0\0\0\0\0\0\0\x07\0\0\0\0\x03h\xc3\xa9\x09"[..];
+        assert_eq!(read_device_message(&mut stream).unwrap(), None);
+        assert_eq!(read_device_message(&mut stream).unwrap().as_deref(), Some("hé"));
+        assert!(read_device_message(&mut stream).is_err());
+        assert!(read_device_message(&mut &b"\0\xff\xff\xff\xff"[..]).is_err());
     }
 
     #[test]

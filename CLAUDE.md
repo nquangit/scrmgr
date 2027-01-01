@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Mục tiêu
 
-App desktop (Tauri 2 + Rust, giao diện TypeScript thuần, tiếng Việt) quản lý thiết bị Android qua adb (USB và Wi-Fi). Mở và điều khiển nhiều màn hình cùng lúc trong **một cửa sổ duy nhất**, mọi thao tác làm được qua UI.
+App desktop (Tauri 2 + Rust, giao diện TypeScript thuần, tiếng Việt) quản lý thiết bị Android qua adb (USB và Wi-Fi). Mở và điều khiển nhiều màn hình cùng lúc trong **một cửa sổ duy nhất**, mọi thao tác làm được qua UI. Kèm công cụ cho pentest Android: danh sách app/package, quản lý `frida-server`.
 
 Không nhúng hay gọi client `scrcpy` gốc: client đó là C/SDL, mỗi tiến trình chỉ mở một thiết bị trong cửa sổ riêng. App này tự đóng vai client và chỉ dùng lại `scrcpy-server`, build từ submodule `vendor/scrcpy`.
 
@@ -35,6 +35,11 @@ Phải chạy `prepare-resources` trước lần `cargo build` đầu tiên, vì
 
 Để kiểm thử UI tự động, đặt `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` rồi điều khiển app qua Chrome DevTools Protocol.
 
+## CI và phát hành
+
+- `ci.yml` chạy khi đẩy lên `main` và trên pull request, không chạy khi đẩy nhánh khác (tránh chạy hai lần cho một PR).
+- Đẩy tag `vX.Y.Z` thì `release.yml` build và phát hành `Scrcpy-Manager-Setup.exe`, `Scrcpy-Manager-Portable.zip`. Phiên bản lấy từ tag, không cần sửa `tauri.conf.json`.
+
 ## Kiến trúc
 
 ```
@@ -48,6 +53,16 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - **Thứ tự thông điệp điều khiển** do `ControlQueue` trong `screen.ts` bảo đảm: mỗi lúc chỉ một `invoke`. Không gọi `send_control` trực tiếp, vì các lệnh song song có thể đảo thứ tự chạm.
 - Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ.
 - `adb connect` trả mã thoát 0 cả khi thất bại, nên `adb.rs` phải đọc nội dung đầu ra.
+
+- **Cấu hình và thiết bị đã nhớ** nằm trong `localStorage` (`src/store.ts`), khoá theo serial. Bản dev và bản release có origin khác nhau nên không dùng chung.
+- **Đổi chất lượng** nghĩa là mở phiên mới, thay vào chỗ cũ, rồi mới đóng phiên cũ. Vì vậy một thiết bị có thể có hai phiên trong chốc lát, và `onClose` chỉ được xoá phiên của chính nó.
+- **Clipboard:** server tự báo khi clipboard điện thoại đổi, Rust ghi vào clipboard máy tính (webview chỉ ghi được khi có focus). Chiều ngược lại đi qua Ctrl+V. Android không cho đọc clipboard khi máy đang khoá.
+
+### Lệnh chạy trên thiết bị (`apps.rs`, `frida.rs`)
+
+- `adb shell` ghép tham số thành một chuỗi cho shell của thiết bị, `frida.rs` còn chạy bằng root. Mọi giá trị đưa vào `Adb::shell` phải qua hàm kiểm tra (`check_package`, `is_server_file`, `is_version`).
+- Tiến trình nền phải chuyển hướng cả stdin, stdout, stderr, nếu không `adb shell` không bao giờ trả về.
+- File Frida giữ tên gốc `frida-server-<phiên bản>-android-<abi>` trong `/data/local/tmp`. Bản tải về được kiểm SHA-256 theo GitHub, rồi đẩy qua stdin của `adb exec-in`, không ghi ra đĩa máy tính.
 
 ## Giao thức scrcpy
 

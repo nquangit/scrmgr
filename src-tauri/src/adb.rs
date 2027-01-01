@@ -7,6 +7,9 @@ use std::{
 
 use serde::Serialize;
 
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Device {
     pub serial: String,
@@ -27,7 +30,6 @@ impl Adb {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         cmd
@@ -44,6 +46,11 @@ impl Adb {
         }
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         Err(if stderr.is_empty() { stdout } else { stderr })
+    }
+
+    /// Runs a script in the device shell. Callers must validate every value they put in it.
+    pub fn shell(&self, serial: &str, script: &str) -> Result<String, String> {
+        self.run(&["-s", serial, "shell", script])
     }
 
     pub fn devices(&self) -> Result<Vec<Device>, String> {

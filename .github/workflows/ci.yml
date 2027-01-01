@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main] # PR branches are built by pull_request, tags by the Release workflow
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Saved by every CI run (main included); the Release workflow restores it on tags.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - run: npm ci
+      - name: Build scrcpy-server and collect adb
+        run: npm run prepare-resources
+      - run: npm test
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - name: Build the installer
+        run: npx tauri build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scrcpy-manager-setup
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

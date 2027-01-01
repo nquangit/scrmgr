@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adb;
+mod apps;
+mod frida;
 mod session;
 
 use std::{
@@ -14,8 +16,9 @@ use std::{
 };
 
 use adb::{Adb, Device};
+use apps::App;
 use serde::Serialize;
-use session::Session;
+use session::{Quality, Session};
 use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
     AppHandle, Manager, State,
@@ -57,6 +60,46 @@ fn enable_wifi(adb: State<Adb>, serial: String) -> Result<String, String> {
     adb.enable_wifi(&serial)
 }
 
+#[tauri::command(async)]
+fn list_apps(adb: State<Adb>, serial: String) -> Result<Vec<App>, String> {
+    apps::list(&adb, &serial)
+}
+
+#[tauri::command(async)]
+fn launch_app(adb: State<Adb>, serial: String, package: String) -> Result<(), String> {
+    apps::launch(&adb, &serial, &package)
+}
+
+#[tauri::command(async)]
+fn stop_app(adb: State<Adb>, serial: String, package: String) -> Result<(), String> {
+    apps::stop(&adb, &serial, &package)
+}
+
+#[tauri::command(async)]
+fn frida_host_version() -> Option<String> {
+    frida::host_version()
+}
+
+#[tauri::command(async)]
+fn frida_status(adb: State<Adb>, serial: String) -> Result<frida::Status, String> {
+    frida::status(&adb, &serial)
+}
+
+#[tauri::command(async)]
+fn frida_install(adb: State<Adb>, serial: String, version: String) -> Result<String, String> {
+    frida::install(&adb, &serial, &version)
+}
+
+#[tauri::command(async)]
+fn frida_start(adb: State<Adb>, serial: String, file: String) -> Result<(), String> {
+    frida::start(&adb, &serial, &file)
+}
+
+#[tauri::command(async)]
+fn frida_kill(adb: State<Adb>, serial: String, pid: u32) -> Result<(), String> {
+    frida::kill(&adb, &serial, pid)
+}
+
 /// Sends each video packet through `packets`, then one empty message when the session ends.
 #[tauri::command(async)]
 fn start_session(
@@ -64,6 +107,7 @@ fn start_session(
     adb: State<Adb>,
     sessions: State<Sessions>,
     serial: String,
+    quality: Quality,
     packets: Channel<InvokeResponseBody>,
 ) -> Result<Started, String> {
     // scrcpy requires a 31-bit id.
@@ -76,7 +120,12 @@ fn start_session(
         &adb,
         &serial,
         id,
+        &quality,
         move |packet| packets.send(InvokeResponseBody::Raw(packet)).is_ok(),
+        |text| {
+            // Written here because the webview may only do this while it has focus.
+            let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
+        },
         move || {
             {
                 let sessions = app.state::<Sessions>();
@@ -134,6 +183,14 @@ fn main() {
             pair_device,
             disconnect_device,
             enable_wifi,
+            list_apps,
+            launch_app,
+            stop_app,
+            frida_host_version,
+            frida_status,
+            frida_install,
+            frida_start,
+            frida_kill,
             start_session,
             stop_session,
             send_control

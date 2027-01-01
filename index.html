@@ -12,6 +12,17 @@
       <ul id="devices"></ul>
       <p id="no-devices">Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc kết nối qua Wi-Fi bên dưới.</p>
 
+      <label>Bố cục
+        <select id="layout">
+          <option value="auto">Tự động</option>
+          <option value="row">Một hàng</option>
+          <option value="1">1 cột</option>
+          <option value="2">2 cột</option>
+          <option value="3">3 cột</option>
+          <option value="4">4 cột</option>
+        </select>
+      </label>
+
       <form id="connect">
         <h2>Kết nối Wi-Fi</h2>
         <label>Địa chỉ <input name="address" placeholder="192.168.1.10:5555" required /></label>
@@ -33,6 +44,30 @@
     <main id="screens">
       <p id="no-screens">Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
     </main>
+
+    <aside id="tools" hidden>
+      <header>
+        <h1></h1>
+        <button id="tools-close" title="Đóng công cụ" aria-label="Đóng công cụ">✕</button>
+      </header>
+      <section>
+        <h2>Frida</h2>
+        <p id="frida-host"></p>
+        <ul id="frida"></ul>
+        <form id="frida-install">
+          <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
+          <button>Tải và cài</button>
+        </form>
+      </section>
+      <section>
+        <h2>Ứng dụng</h2>
+        <label>Lọc theo package <input id="app-filter" type="search" /></label>
+        <label class="check"><input id="app-running" type="checkbox" checked /> Chỉ app đang chạy</label>
+        <label class="check"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
+        <button id="tools-refresh">Làm mới</button>
+        <ul id="apps"></ul>
+      </section>
+    </aside>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

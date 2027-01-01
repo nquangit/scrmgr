@@ -58,13 +58,27 @@ class ControlQueue {
   }
 }
 
+export const qualities: Record<string, { label: string; maxSize: number; bitRate: number; maxFps: number }> = {
+  low: { label: 'Nhẹ', maxSize: 720, bitRate: 2_000_000, maxFps: 30 },
+  medium: { label: 'Vừa', maxSize: 1280, bitRate: 4_000_000, maxFps: 60 },
+  high: { label: 'Nét', maxSize: 1920, bitRate: 8_000_000, maxFps: 60 },
+  native: { label: 'Gốc', maxSize: 0, bitRate: 16_000_000, maxFps: 60 },
+};
+
 export interface Screen {
   element: HTMLElement;
   close(): void;
 }
 
-/** Resolves once the device is connected. `onClose` runs when the session ends, whoever ended it. */
-export async function openScreen(serial: string, onClose: (error?: string) => void): Promise<Screen> {
+interface Options {
+  quality: string;
+  onQuality(quality: string): void;
+  /** Runs when the session ends, whoever ended it. */
+  onClose(error?: string): void;
+}
+
+/** Resolves once the device is connected. */
+export async function openScreen(serial: string, { quality, onQuality, onClose }: Options): Promise<Screen> {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false })!;
   let control: ControlQueue | undefined;
@@ -73,6 +87,8 @@ export async function openScreen(serial: string, onClose: (error?: string) => vo
   let config = new Uint8Array();
   let waitingForKey = true;
   let failure: string | undefined;
+  let opened = false;
+  let ended = false;
   const decoder = new VideoDecoder({
     output(frame) {
       if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
@@ -92,7 +108,8 @@ export async function openScreen(serial: string, onClose: (error?: string) => vo
   packets.onmessage = (buffer) => {
     if (buffer.byteLength === 0) {
       if (decoder.state !== 'closed') decoder.close();
-      onClose(failure);
+      ended = true;
+      if (opened) onClose(failure);
       return;
     }
     if (decoder.state === 'closed') return;
@@ -121,9 +138,11 @@ export async function openScreen(serial: string, onClose: (error?: string) => vo
 
   let session: { id: number; name: string };
   try {
-    session = await invoke('start_session', { serial, packets });
+    session = await invoke('start_session', { serial, quality: qualities[quality], packets });
+    if (ended) throw new Error(failure ?? 'Thiết bị đã đóng phiên ngay sau khi mở');
+    opened = true;
   } catch (error) {
-    decoder.close();
+    if (decoder.state !== 'closed') decoder.close();
     throw error;
   }
   const close = () => void invoke('stop_session', { id: session.id });
@@ -154,7 +173,13 @@ export async function openScreen(serial: string, onClose: (error?: string) => vo
   const zoom = button('⤢', 'Phóng to hoặc thu nhỏ', () => {
     element.parentElement?.classList.toggle('zoomed', element.classList.toggle('zoom'));
   });
-  header.append(title, zoom, button('✕', 'Đóng màn hình', close));
+  const select = document.createElement('select');
+  select.title = 'Chất lượng hình';
+  select.setAttribute('aria-label', select.title);
+  select.append(...Object.entries(qualities).map(([value, { label }]) => new Option(label, value, false, value === quality)));
+  select.onchange = () => onQuality(select.value);
+  header.draggable = true;
+  header.append(title, select, zoom, button('✕', 'Đóng màn hình', close));
   const view = document.createElement('div');
   view.className = 'view';
   canvas.tabIndex = 0;

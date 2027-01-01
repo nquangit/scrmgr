@@ -67,6 +67,7 @@ run('java', ['-cp', join(tools, 'lib/d8.jar'), 'com.android.tools.r8.D8', '--rel
 const resources = join(root, 'src-tauri/resources');
 mkdirSync(resources, { recursive: true });
 renameSync(join(out, 'server.zip'), join(resources, 'scrcpy-server'));
+copyFileSync(join(root, 'vendor/scrcpy/LICENSE'), join(resources, 'scrcpy-LICENSE.txt')); // required to redistribute the server
 const adbFiles = process.platform === 'win32' ? ['adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll'] : ['adb'];
 for (const f of adbFiles) {
   const from = join(sdk, 'platform-tools', f);
