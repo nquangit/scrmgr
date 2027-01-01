@@ -74,6 +74,8 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - **Gắn Frida** phải dùng `-p` với PID từ `pidof`: `-N` chỉ thấy app có biểu tượng mở.
 - **Giữ máy thức và Nhận clipboard** là tuỳ chọn lúc mở phiên, nên đổi chúng sẽ mở lại các màn hình đang mở. Dùng `keep_active`, không dùng `stay_awake`: khi thay phiên, phiên cũ kết thúc sau và sẽ hoàn nguyên cài đặt mà phiên mới đang cần.
 - **Lấy dữ liệu nhị phân** từ thiết bị phải dùng `exec-out`, vì `adb shell` trên Windows đổi ký tự xuống dòng. `exec-out` không trả mã thoát và im lặng khi đứt kết nối, nên `pull_data` tự gắn `END_MARK` ở cuối.
+- **Cập nhật** (`update.rs`): chỉ bản có `uninstall.exe` bên cạnh (bản cài bằng NSIS) mới tự cập nhật: tải `Scrcpy-Manager-Setup.exe`, bắt buộc khớp SHA-256 của GitHub, chạy `/P /UPDATE /R` rồi thoát app. Đổi tên file này trong `release.yml` sẽ làm hỏng cập nhật của mọi bản đã phát hành. `installer.nsh` dừng adb server trước khi chép nếu nó đang khoá `adb.exe` của app, vì server sống lâu hơn app. Tải từ GitHub Releases dùng chung `github.rs` với Frida.
+- **Một app mỗi lúc:** `tauri-plugin-single-instance` phải là plugin đầu tiên. Bản debug không khoá và không kiểm tra cập nhật, để chạy được cạnh bản đã cài.
 - **Tắt adb Wi-Fi** khởi động lại adbd: mọi phiên, Frida và `adb reverse` của máy đó đều bị ngắt.
 
 ### Lệnh chạy trên thiết bị (`apps.rs`, `cert.rs`, `frida.rs`, `processes.rs`, `proxy.rs`)

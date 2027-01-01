@@ -5,9 +5,11 @@ mod apps;
 mod cert;
 mod console;
 mod frida;
+mod github;
 mod processes;
 mod proxy;
 mod session;
+mod update;
 
 use std::{
     collections::HashMap,
@@ -279,7 +281,18 @@ fn send_control(sessions: State<Sessions>, request: Request) -> Result<(), Strin
 }
 
 fn main() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // Development builds may run next to the installed app.
+    if !cfg!(debug_assertions) {
+        // Must be the first plugin, so that a second copy exits before it does anything.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
         .manage(Sessions::default())
         .manage(console::Console::default())
         .setup(|app| {
@@ -326,7 +339,9 @@ fn main() {
             send_sms,
             start_session,
             stop_session,
-            send_control
+            send_control,
+            update::check_update,
+            update::install_update
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Scrcpy Manager")

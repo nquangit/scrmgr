@@ -7,7 +7,7 @@ const activityLabels = { doing: 'Đang làm', done: 'Xong', error: 'Lỗi' };
 type ActivityStatus = keyof typeof activityLabels;
 let pending = 0;
 
-function addActivity(message: string, status: ActivityStatus, device?: string) {
+export function addActivity(message: string, status: ActivityStatus, device?: string) {
   const row = document.createElement('li');
   const info = document.createElement('div');
   info.className = 'row-info';
@@ -49,16 +49,19 @@ function makeNotice() {
   return {
     card,
     remove: () => card.remove(),
+    addClose() {
+      const close = document.createElement('button');
+      close.textContent = '✕';
+      close.setAttribute('aria-label', 'Đóng thông báo');
+      close.onclick = () => card.remove();
+      card.append(close);
+    },
     show(message: string, error = false) {
       text.textContent = message;
       if (error) {
         card.classList.add('error');
         text.setAttribute('role', 'alert');
-        const close = document.createElement('button');
-        close.textContent = '✕';
-        close.setAttribute('aria-label', 'Đóng thông báo');
-        close.onclick = () => card.remove();
-        card.append(close);
+        this.addClose();
       }
       if (!card.isConnected) {
         stack.append(card);
@@ -97,6 +100,21 @@ export async function withNotice(progress: string, action: (update: (message: st
     notice.show(label(message), true);
     return false;
   }
+}
+
+/** Stays until the user acts on it or closes it, and comes back if `action` fails. */
+export function showActionNotice(message: string, label: string, action: () => Promise<boolean>) {
+  const notice = makeNotice();
+  const button = document.createElement('button');
+  button.className = 'primary';
+  button.textContent = label;
+  button.onclick = async () => {
+    notice.remove();
+    if (!(await action())) notice.show(message);
+  };
+  notice.card.append(button);
+  notice.addClose();
+  notice.show(message);
 }
 
 export function showForgetNotice(device: string, restore: () => void) {

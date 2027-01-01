@@ -55,6 +55,8 @@ Audio forwarding and screen recording are not supported.
 
 `adb` and `scrcpy-server` are included. The files are not code-signed, so Windows SmartScreen may show a warning.
 
+The app looks for a new release on GitHub when it starts. The installed version can download it, check its SHA-256 and update itself; the portable version opens the download page. Only one copy of the app runs at a time: opening it again brings its window to the front.
+
 **Requirements:** Windows, and a device with Android 5.0 or later. Mirroring does not need root; starting and stopping `frida-server`, and stopping a process, does.
 
 ## Getting started
@@ -125,6 +127,7 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 - Script Frida có sẵn: bypass SSL pinning, bypass root và làm máy nhận SMS giả.
 - Chụp màn hình, lấy dữ liệu riêng của app (cần root), lưu vào thư mục Tải xuống.
 - Giữ máy thức, tắt đèn màn hình điện thoại, ngừng nhận clipboard, tắt adb qua mạng.
+- Tự kiểm tra bản mới khi mở app; bản cài đặt cập nhật bằng một nút, bản portable mở trang tải.
 - Công cụ pentest Android: danh sách app/package kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
 
 **Cách dùng:** tải [bộ cài](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Setup.exe) hoặc [bản portable](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Portable.zip), bật **Gỡ lỗi USB** trên điện thoại, cắm cáp, chấp nhận yêu cầu gỡ lỗi rồi bấm **Mở màn hình**.

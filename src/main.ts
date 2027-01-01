@@ -1,8 +1,8 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { BORDER, CONTROLS, GAP, HEADER, chromeWidth, fitScreenRows, fitScreens } from './layout.ts';
 import { openScreen, qualities, type Screen } from './screen.ts';
 import { config, save } from './store.ts';
-import { reportError, reportPoll, showForgetNotice, withNotice } from './notice.ts';
+import { addActivity, reportError, reportPoll, showActionNotice, showForgetNotice, withNotice } from './notice.ts';
 import { logRequests, setToolDevices, setToolTarget, showToolTab } from './tools.ts';
 import { closeDrawer, escapeDrawer, openDeviceDrawer, setDrawerDevices } from './drawer.ts';
 import { restoreAdbScroll } from './console.ts';
@@ -493,6 +493,26 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
+async function checkUpdate() {
+  let update: { version: string; installed: boolean } | null;
+  try {
+    update = await invoke('check_update');
+  } catch (error) {
+    // Only listed, because the app also works without internet.
+    addActivity(`Không kiểm tra được bản mới: ${error}`, 'error');
+    return;
+  }
+  if (!update) return;
+  const { version, installed } = update;
+  showActionNotice(
+    installed ? `Đã có bản ${version}. Cập nhật sẽ đóng các màn hình đang mở rồi mở lại app.` : `Đã có bản ${version}.`,
+    installed ? 'Cập nhật' : 'Mở trang tải',
+    () => withNotice(installed ? `Đang cập nhật lên bản ${version}…` : '', (show) => invoke('install_update', {
+      progress: new Channel<number>((percent) => show(`Đang tải bản ${version}… ${percent}%`)),
+    })),
+  );
+}
+
 function onSubmit(selector: string, progress: string, done: string, command: string) {
   const form = $<HTMLFormElement>(selector);
   form.onsubmit = async (event) => {
@@ -599,3 +619,4 @@ broadcastButton.onclick = () => {
 onSubmit('#connect', 'Đang kết nối…', 'Đã kết nối.', 'connect_device');
 onSubmit('#pair', 'Đang ghép nối…', 'Đã ghép nối. Giờ hãy kết nối bằng địa chỉ trong màn hình Gỡ lỗi không dây.', 'pair_device');
 void poll();
+void checkUpdate();
