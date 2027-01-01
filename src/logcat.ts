@@ -14,6 +14,8 @@ export interface LogLine {
 export interface LogFilter {
   level: Level;
   package: string;
+  /** `package` is a whole name, not a part of one. */
+  exact: boolean;
   text: string;
 }
 
@@ -59,7 +61,8 @@ export class LogParser {
 }
 
 export function matches(line: LogLine, filter: LogFilter) {
-  if (filter.package && line.package !== filter.package) return false;
+  if (filter.package && (filter.exact ? line.package !== filter.package
+    : !line.package?.toLowerCase().includes(filter.package.toLowerCase()))) return false;
   if (line.level ? levels.indexOf(line.level) < levels.indexOf(filter.level) : filter.level !== 'V') return false;
   return line.text.toLowerCase().includes(filter.text.toLowerCase());
 }

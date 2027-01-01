@@ -27,7 +27,8 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 - A phone connected over both USB and Wi-Fi is listed once.
 - Drop `.apk` files on a screen to install them, split APKs included.
 - Remembers devices and their quality setting.
-- Set the proxy, install a CA or APKs, or install and start `frida-server` on several devices at once, with a result for each.
+- See each device's connection, proxy and `frida-server` state in one list.
+- Open the screens, set the proxy, install a CA or APKs, or install and start `frida-server` on several devices at once, with a result for each.
 
 **Android pentesting tools**
 
@@ -74,15 +75,15 @@ To intercept traffic, start Burp, check its address under **Proxy Burp** on the 
 
 To read HTTPS, click **Cài CA từ Burp** (Install CA from Burp) on the device's page and let the phone restart. To remove the CA, delete it from the user credentials in the phone's settings and restart.
 
-With two or more devices connected, tick them in the **Thiết bị** list to turn the proxy on or off, install a CA or APKs, or install and start the `frida-server` that matches your computer on all of them at once. The result of each device is listed there, and a busy device is skipped. After a new CA you can restart those phones together.
+With two or more devices connected, tick them in the **Thiết bị** list to open their screens, turn the proxy on or off, install a CA or APKs, or install and start the `frida-server` that matches your computer on all of them at once. The result of each device is listed there, and a busy device is skipped. After a new CA you can restart those phones together.
 
-To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device runs `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the page says why. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
+To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device runs `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the row of devices says why. In that row, the box picks where the project runs, and the name shows only that device's screen and output. **Tất cả** (All) shows them together, each line marked with the number and colour of its device. Change a device's number in the **⋯** menu of its screen. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
 
 **Chạy bằng** (Run with) above the button chooses where a project runs:
 
-- **Trong app** (In the app): the output shows on the page, with a box to type Frida commands and a **Dừng** (Stop) button. Running again on a device stops its previous run, and closing the app stops them all. Drag the bar above the output to resize it, or use its buttons to shrink or maximize it, or to put it beside the screens instead of below them. **Ẩn màn hình** (Hide screens) leaves the whole page to the output.
+- **Trong app** (In the app): the output shows beside the screens, or below them in a narrow window, with a filter, a box to type Frida commands (<kbd>↑</kbd> recalls the last ones) and a **Dừng** (Stop) button. With all devices shown, the command and **Dừng tất cả** (Stop all) go to every one of them. Running again on a device stops its previous run, and closing the app stops them all. Drag the bar next to the output to resize it, or use its buttons to shrink or maximize it, or to put it below the screens. **Ẩn màn hình** (Hide screens) leaves the whole page to the output. The double arrow next to **Project** collapses the column of choices to a run button.
 - **Terminal**: a separate cmd, Windows PowerShell or PowerShell 7 window for each device. Use this for Tab completion and command history.
-- **Chỉ copy lệnh** (Only copy the command): copies one command for each device and runs nothing.
+- **Chỉ chép lệnh** (Only copy the command): copies one command for each device and runs nothing.
 
 The **⋯** menu of an app also has the SSL pinning and root bypasses. They restart the app and last until you close their terminal. **Script có sẵn** (Ready-made scripts) under **Frida** has the fake SMS form: a numeric sender and up to 70 characters. Use these only on devices and apps you are allowed to test.
 
@@ -95,9 +96,14 @@ The **⋯** menu of an app also has the SSL pinning and root bypasses. They rest
 | Middle click | Home |
 | Wheel | Scroll |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste the computer's clipboard |
-| <kbd>Ctrl</kbd>+<kbd>A</kbd>…<kbd>Z</kbd> | Sent to the device |
+| <kbd>Ctrl</kbd>+<kbd>A</kbd>…<kbd>Z</kbd> | Sent to the device, except <kbd>Ctrl</kbd>+<kbd>K</kbd> |
 | <kbd>F6</kbd> | Move the keyboard between the device and its buttons |
+| <kbd>Ctrl</kbd>+<kbd>K</kbd> | Find an app, a device or a command, with or without Vietnamese marks. Add a device or an action to narrow it down, such as `vi log` |
+| <kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | Go to the device with that number: its screen on **Màn hình**, otherwise the device that the page is about |
 | <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>6</kbd> | Switch tabs |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Go to the filter of the page, unless the keyboard is on a device |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | Run the project on the **Project** page, unless the keyboard is on a device |
+| Arrow keys | Move in a list of apps, which is one stop for <kbd>Tab</kbd> |
 
 ## Build from source
 

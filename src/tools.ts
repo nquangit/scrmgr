@@ -1,8 +1,14 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { arrowKeys } from './arrows.ts';
+import { ask } from './ask.ts';
 import { deviceStateSerial, type MergedDevice } from './devices.ts';
+import { syncList } from './list.ts';
 import { rowMenu } from './menu.ts';
-import { addActivity, withNotice } from './notice.ts';
+import { flash, wait } from './motion.ts';
+import { addActivity, reportError, withNotice } from './notice.ts';
+import type { Command } from './palette.ts';
 import { fridaMatches } from './project.ts';
+import { config, save } from './store.ts';
 
 export { fridaMatches };
 
@@ -31,13 +37,12 @@ export interface ToolDevice {
 }
 
 type ToolTab = 'apps' | 'frida';
-type RowAction = [label: string, run: () => void, worksWhileBusy?: boolean];
+type RowAction = [label: string, run: () => unknown, worksWhileBusy?: boolean];
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const targets = [$<HTMLSelectElement>('#device-target'), $<HTMLSelectElement>('#frida-target'),
   $<HTMLSelectElement>('#log-target'), $<HTMLSelectElement>('#adb-target')];
 const filter = $<HTMLInputElement>('#app-filter');
-const onlyRunning = $<HTMLInputElement>('#app-running');
 const processMode = $<HTMLInputElement>('#app-processes');
 const withSystem = $<HTMLInputElement>('#app-system');
 const installForm = $<HTMLFormElement>('#frida-install');
@@ -56,9 +61,15 @@ let activeTab: ToolTab | undefined;
 let fridaSection = 'server';
 let apps: App[] | undefined;
 let appNames: Map<string, string> | undefined;
+/** Keeps a row in its place when its app is opened or stopped. */
+let appOrder: Map<string, number> | undefined;
 const appNamesBySerial = new Map<string, Promise<Map<string, string> | undefined>>();
 let processes: Process[] | undefined;
 let loadId = 0;
+/** What the list on screen shows. The same is read again without clearing it. */
+let shownKey: string | undefined;
+/** The button that lost the focus when it was disabled. */
+let lockedFocus: HTMLElement | undefined;
 let renderedOptions = '';
 const busy = new Set<string>();
 export const toolBusyChanges = new EventTarget();
@@ -99,7 +110,7 @@ export function invalidateAppNames(serial: string) {
 }
 
 export const pullApk = (serial: string, name: string) => invoke<string>('pull_apk', { serial, package: name });
-const readFridaStatus = (serial: string) => invoke<FridaStatus>('frida_status', { serial });
+export const readFridaStatus = (serial: string) => invoke<FridaStatus>('frida_status', { serial });
 export const readFridaHostVersion = () => invoke<string | null>('frida_host_version');
 export const readFrida = (serial: string) => Promise.all([readFridaStatus(serial), readFridaHostVersion()]);
 export const installFrida = (serial: string, version: string, update: (message: string) => void) =>
@@ -220,6 +231,8 @@ export function selectFridaSection(section: string) {
 function updateControls(tab: ToolTab) {
   const device = connectedTarget();
   const locked = !device || busy.has(device.serial);
+  const focused = document.activeElement;
+  if (locked && focused instanceof HTMLElement && focused.closest(`#tab-${tab} [data-device-action]`)) lockedFocus = focused;
   for (const button of document.querySelectorAll<HTMLButtonElement>(`#tab-${tab} [data-device-action]`)) {
     button.disabled = locked;
   }
@@ -227,6 +240,11 @@ function updateControls(tab: ToolTab) {
     versionInput.disabled = !device;
     fridaRefresh.disabled = !isProjectSection() && locked;
   }
+  if (locked || !lockedFocus) return;
+  if (document.activeElement === document.body) {
+    (lockedFocus.closest('details')?.querySelector('summary') ?? lockedFocus).focus({ preventScroll: true });
+  }
+  lockedFocus = undefined;
 }
 
 function showState(tab: ToolTab, message = '', action?: 'devices' | 'retry' | 'clear') {
@@ -245,14 +263,22 @@ async function loadActive() {
   const tab = activeTab;
   if (!tab || (tab === 'frida' && isProjectSection())) return;
   const device = connectedTarget();
-  apps = processes = undefined;
-  appNames = undefined;
-  $(`#${tab}`).replaceChildren();
-  if (tab === 'frida') {
-    host.hidden = true;
-    fridaOther.hidden = true;
-    fridaOtherList.replaceChildren();
-  }
+  const list = $(`#${tab}`);
+  const key = device && `${device.serial} ${tab} ${processMode.checked}`;
+  const clear = () => {
+    shownKey = undefined;
+    apps = processes = undefined;
+    appNames = appOrder = undefined;
+    list.replaceChildren();
+    if (tab === 'frida') {
+      host.hidden = true;
+      fridaOther.hidden = true;
+      fridaOtherList.replaceChildren();
+    }
+  };
+  const isNew = !key || key !== shownKey;
+  if (isNew) clear();
+  list.ariaBusy = String(Boolean(device));
   updateControls(tab);
   if (!device) {
     const messages = [];
@@ -262,7 +288,7 @@ async function loadActive() {
     return;
   }
 
-  showState(tab, 'Đang đọc…');
+  if (isNew) showState(tab, 'Đang đọc…');
   try {
     const { serial } = device;
     if (tab === 'apps' && processMode.checked) {
@@ -278,25 +304,29 @@ async function loadActive() {
       void readAppNames(device).then((names) => {
         if (id !== loadId || !names) return;
         appNames = names;
-        if (filter.value.trim()) renderApps();
-        else for (const item of $('#apps').querySelectorAll<HTMLElement>('[data-package]')) showAppName(item);
+        renderApps();
       });
     } else {
       const [status, version] = await readFrida(serial);
       if (id !== loadId) return;
       renderFrida(status, version);
     }
+    shownKey = key;
+    list.ariaBusy = 'false';
     updateControls(tab);
   } catch (error) {
-    if (id === loadId) showState(tab, String(error) || 'Không đọc được dữ liệu.', 'retry');
+    if (id !== loadId) return;
+    clear();
+    list.ariaBusy = 'false';
+    showState(tab, String(error) || 'Không đọc được dữ liệu.', 'retry');
   }
 }
 
-type ToolAction = (serial: string, update: (message: string) => void) => Promise<string | void>;
+export type ToolAction = (serial: string, update: (message: string) => void) => Promise<string | void>;
 
 function act(tab: ToolTab, progress: string, action: ToolAction) {
   const device = connectedTarget();
-  if (activeTab === tab && device) void actOnToolDevice(device, progress, action);
+  if (activeTab === tab && device) return actOnToolDevice(device, progress, action);
 }
 
 export async function withToolDeviceLock(serials: readonly string[], action: () => Promise<void>) {
@@ -322,7 +352,7 @@ export async function actOnToolDevice({ serial, model }: ToolDevice, progress: s
   });
 }
 
-function row(title: string, detail: string, actions: RowAction[], more: RowAction[] = []) {
+function row(title: string, detail: string, actions: RowAction[], more: RowAction[] = [], menuTitle = title) {
   const item = document.createElement('li');
   const info = document.createElement('div');
   info.className = 'row-info';
@@ -336,13 +366,13 @@ function row(title: string, detail: string, actions: RowAction[], more: RowActio
   const add = (parent: HTMLElement, [label, run, worksWhileBusy]: RowAction) => {
     const button = document.createElement('button');
     button.textContent = label;
-    button.onclick = run;
+    button.onclick = () => void wait(button, run());
     if (!worksWhileBusy) button.dataset.deviceAction = '';
     parent.append(button);
   };
   for (const action of actions) add(buttons, action);
   if (more.length) {
-    const { menu, items } = rowMenu(`Thao tác khác cho ${title}`);
+    const { menu, items } = rowMenu(`Thao tác khác cho ${menuTitle}`);
     for (const [label, run, worksWhileBusy] of more) {
       add(items, [label, () => {
         menu.open = false;
@@ -393,55 +423,100 @@ function renderFrida({ installed, running }: FridaStatus, version: string | null
     : 'Chưa có frida-server trong /data/local/tmp.');
 }
 
-function showAppName(item: HTMLElement) {
-  const packageName = item.dataset.package!;
-  const label = appNames?.get(packageName);
-  if (!label) return;
-  item.querySelector('strong')!.textContent = label;
-  const detail = item.querySelector('small')!;
-  detail.textContent = `${packageName} · ${detail.textContent}`;
+/** Opens or stops an app. */
+const appAction = (command: 'launch_app' | 'stop_app', name: string): ToolAction => async (serial) => {
+  await invoke(command, { serial, package: name });
+  if (connectedTarget()?.serial === serial) {
+    flash(Array.from($('#apps').children).find((item) => (item as HTMLElement).dataset.key === name));
+  }
+  return command === 'launch_app' ? 'Đã mở app.' : 'Đã dừng app.';
+};
+const openProject = (device: ToolDevice, name: string) =>
+  projectRequests.dispatchEvent(new CustomEvent('open', { detail: [device, name] }));
+const rank = (app: App) => app.foreground ? 0 : app.pids.length ? 1 : 2;
+
+/** What the command palette offers for each app, first by package and then again by name. */
+export async function loadAppCommands(device: MergedDevice, show: (commands: Command[]) => void) {
+  const { serial, model } = device;
+  const apps = await readApps(serial).catch((error) => { throw `${model}: ${error}`; });
+  apps.sort((a, b) => Number(b.user) - Number(a.user) || rank(a) - rank(b));
+  const act = (progress: string, command: 'launch_app' | 'stop_app', name: string) => () => {
+    if (isToolBusy(serial)) reportError('Thiết bị đang bận.', model);
+    else void actOnToolDevice(device, progress, appAction(command, name));
+  };
+  const list = (names?: Map<string, string>) => show(apps.flatMap((app): Command[] => {
+    const name = names?.get(app.package);
+    const command = (action: string, run: () => unknown): Command =>
+      ({ group: 'App', name: name ?? app.package, action, detail: name && app.package, device, run });
+    return [
+      command('mở trong Project', () => openProject(device, app.package)),
+      command('mở app', act('Đang mở app…', 'launch_app', app.package)),
+      ...app.pids.length ? [command('dừng app', act('Đang dừng app…', 'stop_app', app.package))] : [],
+      command('xem log', () => requestLog(device, app.package)),
+    ];
+  }));
+  list();
+  const names = await readAppNames(device);
+  if (names) list(names);
+}
+
+function appRow(device: MergedDevice, app: App) {
+  const bypass = (label: string, script: string): RowAction => [`${label} (mở lại app)`, () =>
+    act('apps', `Đang mở ${label}…`, async (serial) => {
+      await invoke('frida_run_bypass', { serial, package: app.package, script });
+      return `Đã mở terminal: ${label} với ${app.package}. Đóng cửa sổ đó là hết bypass.`;
+    })];
+  return row('', '', [
+    ['Mở', () => act('apps', 'Đang mở app…', appAction('launch_app', app.package))],
+    ['Dừng', () => act('apps', 'Đang dừng app…', appAction('stop_app', app.package))],
+  ], [
+    ['Chạy project Frida…', () => openProject(device, app.package), true],
+    bypass('Bypass SSL pinning', 'bypass-ssl'),
+    bypass('Bypass root', 'bypass-root'),
+    bypass('Bypass SSL pinning và root', 'bypass-ssl-root'),
+    ['Xem log', () => requestLog(device, app.package), true],
+    ['Lấy dữ liệu app (cần root)', () => act('apps', 'Đang lấy dữ liệu app…', (serial) => invoke<string>('pull_data', { serial, package: app.package }))],
+    ['Lấy APK', () => act('apps', 'Đang lấy APK…', (serial) => pullApk(serial, app.package))],
+    ['Chép tên', () => void withNotice('', async () => {
+      await navigator.clipboard.writeText(app.package);
+      return `Đã chép ${app.package}`;
+    }, device.model), true],
+  ], app.package);
+}
+
+/** Rows are kept while the same list is read again, so their buttons must not depend on what may change. */
+function syncRows<T>(entries: T[], key: (entry: T) => string, create: (entry: T) => HTMLElement, update?: (node: HTMLElement, entry: T) => void) {
+  syncList($('#apps'), entries, key, () => document.createElement('li'), (node, entry) => {
+    if (!node.firstChild) node.append(...create(entry).childNodes);
+    update?.(node, entry);
+  });
 }
 
 function renderApps() {
   const device = connectedTarget();
   if (activeTab !== 'apps' || !apps || !device) return;
   const text = filter.value.trim().toLowerCase();
-  const shown = apps.filter((app) =>
-    (app.user || withSystem.checked) && (app.pids.length > 0 || !onlyRunning.checked)
-    && (app.package.toLowerCase().includes(text) || appNames?.get(app.package)?.toLowerCase().includes(text)));
-  $('#apps').replaceChildren(...shown.map((app) => {
-    const state = app.pids.length > 0 ? `PID ${app.pids.join(', ')}` : 'không chạy';
-    const on = (progress: string, done: string, command: string) => () => act('apps', progress, async (serial) => {
-      await invoke(command, { serial, package: app.package });
-      return done;
-    });
-    const actions: RowAction[] = [['Mở', on('Đang mở app…', 'Đã mở app.', 'launch_app')]];
-    if (app.pids.length > 0) actions.push(['Dừng', on('Đang dừng app…', 'Đã dừng app.', 'stop_app')]);
-    const bypass = (label: string, script: string): RowAction => [`${label} (mở lại app)`, () =>
-      act('apps', `Đang mở ${label}…`, async (serial) => {
-        await invoke('frida_run_bypass', { serial, package: app.package, script });
-        return `Đã mở terminal: ${label} với ${app.package}. Đóng cửa sổ đó là hết bypass.`;
-      })];
-    const more: RowAction[] = [
-      ['Chạy project Frida…', () => projectRequests.dispatchEvent(new CustomEvent('open', { detail: [device, app.package] })), true],
-      bypass('Bypass SSL pinning', 'bypass-ssl'),
-      bypass('Bypass root', 'bypass-root'),
-      bypass('Bypass SSL pinning và root', 'bypass-ssl-root'),
-      ['Xem log', () => requestLog(device, app.package), true],
-      ['Lấy dữ liệu app (cần root)', () => act('apps', 'Đang lấy dữ liệu app…', (serial) => invoke<string>('pull_data', { serial, package: app.package }))],
-      ['Lấy APK', () => act('apps', 'Đang lấy APK…', (serial) => pullApk(serial, app.package))],
-      ['Chép tên', () => void withNotice('', async () => {
-        await navigator.clipboard.writeText(app.package);
-        return `Đã chép ${app.package}`;
-      }, device.model), true],
-    ];
-    const item = row(app.package, app.foreground ? `${state} · đang hiển thị` : state, actions, more);
-    item.dataset.package = app.package;
-    showAppName(item);
+  appOrder ??= new Map([...apps].sort((a, b) => rank(a) - rank(b)).map((app, i) => [app.package, i]));
+  const order = (app: App) => appOrder!.get(app.package) ?? Infinity;
+  // A search covers every app, those of the system last.
+  const shown = (text
+    ? apps.filter((app) => app.package.toLowerCase().includes(text) || appNames?.get(app.package)?.toLowerCase().includes(text))
+    : apps.filter((app) => app.user || withSystem.checked))
+    .sort((a, b) => (text ? Number(b.user) - Number(a.user) : 0) || order(a) - order(b) || 0);
+  syncRows(shown, (app) => app.package, (app) => appRow(device, app), (item, app) => {
+    const name = appNames?.get(app.package);
+    const state = app.pids.length > 0 && `PID ${app.pids.join(', ')}`;
+    item.querySelector('strong')!.textContent = name ?? app.package;
+    const detail = item.querySelector('small')!;
+    detail.textContent = [name && app.package, state, app.foreground && 'đang hiển thị'].filter(Boolean).join(' · ');
+    detail.title = detail.textContent;
+    item.classList.toggle('running', app.pids.length > 0);
+    const [open, stop] = item.querySelectorAll<HTMLButtonElement>('.actions > button');
+    if (!app.pids.length && document.activeElement === stop) open.focus({ preventScroll: true });
+    stop.hidden = !app.pids.length;
     item.classList.toggle('foreground', app.foreground);
-    return item;
-  }));
-  showState('apps', shown.length ? '' : 'Không có app khớp', !shown.length && filter.value ? 'clear' : undefined);
+  });
+  showState('apps', shown.length ? '' : filter.value ? 'Không có app khớp' : 'Chưa có app nào do người dùng cài', !shown.length && filter.value ? 'clear' : undefined);
   updateControls('apps');
 }
 
@@ -449,23 +524,25 @@ function renderProcesses() {
   if (activeTab !== 'apps' || !processes || !connectedTarget()) return;
   const text = filter.value.trim().toLowerCase();
   const shown = processes.filter(({ pid, user, name }) => `${pid} ${user} ${name}`.toLowerCase().includes(text));
-  $('#apps').replaceChildren(...shown.map(({ pid, user, name }) => row(name, `PID ${pid} · ${user}`, [
-    ['Dừng', () => {
+  syncRows(shown, ({ pid, name }) => `${pid} ${name}`, ({ pid, user, name }) => row(name, `PID ${pid} · ${user}`, [
+    ['Dừng', async () => {
+      const device = connectedTarget();
+      if (!device) return;
       // Android restarts when some of its own processes end. Apps run as u0_a123.
-      if (!/^u\d+_/.test(user) && !confirm(`${name} là tiến trình của hệ thống. Dừng nó có thể làm điện thoại khởi động lại. Vẫn dừng?`)) return;
-      act('apps', 'Đang dừng tiến trình…', async (serial) => {
+      if (!/^u\d+_/.test(user) && !await ask(`Dừng ${name}?`, 'Dừng', 'Đây là tiến trình của hệ thống. Dừng nó có thể làm điện thoại khởi động lại.')) return;
+      void actOnToolDevice(device, 'Đang dừng tiến trình…', async (serial) => {
         await invoke('kill_process', { serial, pid, name });
         return `Đã dừng ${name}.`;
       });
     }],
-  ])));
+  ]));
   showState('apps', shown.length ? '' : 'Không có tiến trình khớp', !shown.length && filter.value ? 'clear' : undefined);
   updateControls('apps');
 }
 
 const renderList = () => (processMode.checked ? renderProcesses() : renderApps());
 function changeMode() {
-  const label = processMode.checked ? 'Lọc theo tên, PID hoặc user' : 'Lọc theo tên hoặc package';
+  const label = processMode.checked ? 'Lọc theo tên, PID hoặc user' : 'Tìm app hoặc package';
   filter.placeholder = label;
   filter.setAttribute('aria-label', label);
   withSystem.closest('label')!.hidden = processMode.checked;
@@ -474,9 +551,14 @@ function changeMode() {
 }
 
 for (const select of targets) select.onchange = () => setToolTarget(select.value);
-for (const radio of fridaSections) radio.onchange = () => selectFridaSection(radio.value);
+for (const radio of fridaSections) radio.onchange = () => {
+  config.fridaSection = radio.value;
+  save();
+  selectFridaSection(radio.value);
+};
+arrowKeys($('#apps'), filter);
 filter.oninput = withSystem.onchange = renderList;
-onlyRunning.onchange = $('#app-installed').onchange = processMode.onchange = changeMode;
+$('#app-installed').onchange = processMode.onchange = changeMode;
 $('#clear-app-filter').onclick = () => {
   filter.value = '';
   filter.focus();
@@ -489,19 +571,20 @@ fridaRefresh.onclick = () => { if (!isProjectSection()) void loadActive(); };
 $('#apps-refresh').onclick = () => {
   const device = connectedTarget();
   if (device) invalidateAppNames(device.serial);
+  appOrder = undefined;
   void loadActive();
 };
 $<HTMLFormElement>('#sms').onsubmit = (event) => {
   event.preventDefault();
   const { from, text } = Object.fromEntries(new FormData(event.target as HTMLFormElement));
-  void act('frida', 'Đang gửi SMS giả…', async (serial) => {
+  void wait((event.target as HTMLFormElement).querySelector('button')!, act('frida', 'Đang gửi SMS giả…', async (serial) => {
     await invoke('send_sms', { serial, from, text });
     return `Đã chuyển SMS giả từ ${from} cho điện thoại.`;
-  });
+  }));
 };
 installForm.onsubmit = (event) => {
   event.preventDefault();
   const version = versionInput.value;
-  void act('frida', 'Đang tải và cài frida-server, có thể mất vài phút…',
-    async (serial, update) => (await installFrida(serial, version, update)).message);
+  void wait(installForm.querySelector('button')!, act('frida', 'Đang tải và cài frida-server, có thể mất vài phút…',
+    async (serial, update) => (await installFrida(serial, version, update)).message));
 };

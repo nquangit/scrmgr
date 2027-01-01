@@ -7,41 +7,61 @@
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
+    <!-- Icons used in more than one place, or by scripts through `icon`. -->
+    <svg hidden>
+      <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></symbol>
+      <symbol id="i-plug" viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4M6 11a6 6 0 0 0 6 6"/></symbol>
+      <symbol id="i-usb" viewBox="0 0 24 24"><path d="M7 10h10v5a5 5 0 0 1-10 0zm2 0V3h6v7m-3 10v2"/></symbol>
+      <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9a14 14 0 0 1 18 0M6.5 13a9 9 0 0 1 11 0M10 17a4 4 0 0 1 4 0"/></symbol>
+      <symbol id="i-proxy" viewBox="0 0 24 24"><path d="M3 8h13m-4-4 4 4-4 4M21 16H8m4-4-4 4 4 4"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-empty" viewBox="0 0 160 96">
+        <rect x="20" y="6" width="44" height="78" rx="7"/><path d="M37 14h10"/>
+        <path stroke="var(--accent)" d="M42 84c0 14 28 12 40-6s8-30 26-30h8m0-9h16v18h-16zm16 5h10m-10 8h10"/>
+      </symbol>
+    </svg>
     <nav class="rail" aria-label="Điều hướng chính">
-      <button id="rail-toggle">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 7-5 5 5 5"/></svg>
-      </button>
-      <button data-tab="screens" aria-controls="tab-screens">
+      <button data-tab="screens" title="Ctrl+1" aria-controls="tab-screens">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
         Màn hình <span id="screen-count" class="rail-badge" hidden></span>
       </button>
-      <button data-tab="devices" aria-controls="tab-devices" aria-current="page">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+      <button data-tab="devices" title="Ctrl+2" aria-controls="tab-devices" aria-current="page">
+        <svg aria-hidden="true"><use href="#i-phone"/></svg>
         Thiết bị
       </button>
-      <button data-tab="frida" aria-controls="tab-frida">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></svg>
+      <button data-tab="frida" title="Ctrl+3" aria-controls="tab-frida">
+        <svg aria-hidden="true"><use href="#i-code"/></svg>
         Frida
       </button>
-      <button data-tab="log" aria-controls="tab-log">
+      <button data-tab="log" title="Ctrl+4" aria-controls="tab-log">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 10h14M5 15h9M5 20h6"/></svg>
         Log
       </button>
-      <button data-tab="adb" aria-controls="tab-adb">
+      <button data-tab="adb" title="Ctrl+5" aria-controls="tab-adb">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></svg>
         Lệnh adb
       </button>
+      <button id="open-palette" title="Tìm app, máy hoặc việc (Ctrl+K)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        Tìm
+      </button>
       <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-6 6v4M6 11a6 6 0 0 0 6 6"/></svg>
+        <svg aria-hidden="true"><use href="#i-plug"/></svg>
         Kết nối
       </button>
       <button data-drawer="activity" aria-controls="drawer" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
         Hoạt động <span id="activity-count" class="rail-badge" hidden></span>
       </button>
-      <button data-tab="changelog" aria-controls="tab-changelog">
+      <button data-tab="changelog" title="Ctrl+6" aria-controls="tab-changelog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2"/></svg>
-        Changelog
+        Có gì mới
       </button>
     </nav>
 
@@ -66,9 +86,11 @@
         <div id="screen-stage">
           <div id="screen-choices" role="group" aria-label="Chọn màn hình" hidden></div>
           <div id="screens">
-            <div id="no-screens">
+            <div id="no-screens" class="empty">
+              <svg class="drawing" aria-hidden="true"><use href="#i-empty"/></svg>
               <p>Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
               <button class="primary" data-go-devices>Chọn thiết bị</button>
+              <button id="open-project-screen" class="primary" hidden>Mở màn hình</button>
             </div>
           </div>
         </div>
@@ -82,24 +104,23 @@
         </header>
         <div class="tab-scroll">
           <div class="content">
-            <div id="no-devices">
-              <p>Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc mở Kết nối để dùng Wi-Fi.</p>
-              <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối</button>
+            <div id="no-devices" class="empty">
+              <svg class="drawing" aria-hidden="true"><use href="#i-empty"/></svg>
+              <p>Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc kết nối qua Wi-Fi.</p>
+              <button class="primary" data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối Wi-Fi</button>
             </div>
             <section class="device-group" hidden>
-              <h2>Sẵn sàng</h2>
-              <div id="bulk" hidden>
-                <div class="actions">
-                  <label class="inline"><input id="bulk-all" type="checkbox" /> Chọn tất cả</label>
-                  <span id="bulk-selection"></span>
-                </div>
-                <div class="actions">
-                  <button id="bulk-enable" disabled>Bật proxy Burp</button>
-                  <button id="bulk-disable" disabled>Tắt proxy</button>
-                  <button id="bulk-burp-ca" disabled>Cài CA từ Burp</button>
-                  <button id="bulk-file-ca" disabled>Cài CA từ file…</button>
-                  <button id="bulk-apks" disabled>Cài APK…</button>
-                  <button id="bulk-frida" title="Cùng phiên bản với lệnh frida trên máy tính" disabled>Cài và chạy frida-server</button>
+              <div id="bulk">
+                <input id="bulk-all" type="checkbox" aria-label="Chọn tất cả" title="Chọn tất cả" hidden />
+                <h2 id="bulk-selection" aria-live="polite">Sẵn sàng</h2>
+                <div id="bulk-actions" class="actions" hidden>
+                  <button id="bulk-open" class="primary">Mở màn hình</button>
+                  <button id="bulk-enable">Bật proxy</button>
+                  <button id="bulk-disable">Tắt proxy</button>
+                  <button id="bulk-burp-ca">Cài CA từ Burp</button>
+                  <button id="bulk-file-ca">Cài CA từ file…</button>
+                  <button id="bulk-apks">Cài APK…</button>
+                  <button id="bulk-frida" title="Cài nếu thiếu, cùng phiên bản với lệnh frida trên máy tính">Chạy frida-server</button>
                 </div>
               </div>
               <div id="bulk-result" hidden>
@@ -121,18 +142,18 @@
 
       <section class="tab" id="tab-device" hidden>
         <header class="tab-header">
-          <button data-go-devices>‹ Thiết bị</button>
+          <button class="icon" data-go-devices aria-label="Về danh sách thiết bị" title="Về danh sách thiết bị"><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+          <span id="device-mark"></span>
           <select id="device-target" aria-label="Đổi thiết bị"></select>
-          <small id="device-connection"></small>
+          <nav class="device-nav" aria-label="Mục của thiết bị">
+            <button data-device-tab="overview" aria-controls="tab-overview" aria-current="page">Tổng quan</button>
+            <button data-device-tab="apps" aria-controls="tab-apps">Ứng dụng</button>
+            <button data-device-tab="frida" aria-controls="tab-frida">Frida</button>
+            <button data-device-tab="log" aria-controls="tab-log">Log</button>
+            <button data-device-tab="adb" aria-controls="tab-adb">Lệnh adb</button>
+          </nav>
           <button id="device-screen-toggle" hidden></button>
         </header>
-        <nav class="device-nav" aria-label="Mục của thiết bị">
-          <button data-device-tab="overview" aria-controls="tab-overview" aria-current="page">Tổng quan</button>
-          <button data-device-tab="apps" aria-controls="tab-apps">Ứng dụng</button>
-          <button data-device-tab="frida" aria-controls="tab-frida">Frida</button>
-          <button data-device-tab="log" aria-controls="tab-log">Log</button>
-          <button data-device-tab="adb" aria-controls="tab-adb">Lệnh adb</button>
-        </nav>
         <div class="device-body">
           <div id="device-panels">
             <section class="tab-scroll" id="tab-overview">
@@ -141,19 +162,18 @@
                 <button data-go-devices>Về danh sách thiết bị</button>
               </div>
               <div id="device-overview" class="content" hidden>
-                <section><h2>Kết nối</h2><div id="device-links"></div></section>
-                <section><h2>Proxy và CA</h2><div id="device-proxy"></div></section>
-                <section><h2>frida-server</h2><div id="device-frida" aria-live="polite"></div></section>
-                <section><h2>Máy</h2><div id="device-actions" class="actions"></div></section>
+                <section><h2><svg aria-hidden="true"><use href="#i-plug"/></svg>Kết nối</h2><div id="device-links"></div></section>
+                <section><h2><svg aria-hidden="true"><use href="#i-proxy"/></svg>Proxy và CA</h2><div id="device-proxy"></div></section>
+                <section><h2><svg aria-hidden="true"><use href="#i-code"/></svg>frida-server</h2><div id="device-frida" aria-live="polite"></div></section>
+                <section><h2><svg aria-hidden="true"><use href="#i-phone"/></svg>Máy</h2><div id="device-actions" class="actions"></div></section>
               </div>
             </section>
             <section class="tab-scroll" id="tab-apps" hidden>
               <div class="content">
                 <div class="app-filters">
-                  <input id="app-filter" type="search" placeholder="Lọc theo tên hoặc package" aria-label="Lọc theo tên hoặc package" />
+                  <input id="app-filter" type="search" title="Ctrl+F" placeholder="Tìm app hoặc package" aria-label="Tìm app hoặc package" />
                   <fieldset class="segmented" aria-label="Chế độ danh sách ứng dụng">
-                    <label><input id="app-running" name="app-mode" type="radio" checked /><span>Đang chạy</span></label>
-                    <label><input id="app-installed" name="app-mode" type="radio" /><span>Đã cài</span></label>
+                    <label><input id="app-installed" name="app-mode" type="radio" checked /><span>Ứng dụng</span></label>
                     <label><input id="app-processes" name="app-mode" type="radio" /><span>Tiến trình</span></label>
                   </fieldset>
                   <label class="inline"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
@@ -187,25 +207,30 @@
         </header>
         <section id="frida-project" hidden>
           <div class="project-controls">
-            <div class="project-fields">
+            <header>
+              <h2 id="project-heading">Project</h2>
+              <button id="project-controls-toggle" class="icon" aria-controls="project-fields">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 7-5 5 5 5m6-10-5 5 5 5"/></svg>
+              </button>
+            </header>
+            <div id="project-fields" class="project-fields">
               <section aria-labelledby="project-heading">
-                <h2 id="project-heading">Project</h2>
                 <p id="project-empty">Chưa có project.</p>
                 <select id="project-folder" aria-label="Thư mục project" hidden></select>
                 <div class="actions">
                   <button id="project-pick">Chọn thư mục…</button>
-                  <button id="project-remove" hidden>Bỏ</button>
+                  <button id="project-remove" hidden>Bỏ project khỏi danh sách</button>
                 </div>
                 <p id="project-state" role="status" hidden></p>
               </section>
               <section id="project-actions" aria-labelledby="action-heading" hidden>
-                <h2 id="action-heading">Action</h2>
+                <h2 id="action-heading">Lệnh npm</h2>
                 <div id="project-scripts" class="actions" role="group" aria-labelledby="action-heading"></div>
                 <label class="inline project-device-toggle"><input id="project-with-device" type="checkbox" /> Chạy với thiết bị và app</label>
               </section>
               <section id="project-app" aria-labelledby="project-app-heading" hidden>
                 <h2 id="project-app-heading">App</h2>
-                <input id="project-app-filter" type="search" placeholder="Tìm theo tên hoặc package" aria-label="Tìm theo tên hoặc package" spellcheck="false" />
+                <input id="project-app-filter" type="search" title="Ctrl+F" placeholder="Tìm theo tên hoặc package" aria-label="Tìm theo tên hoặc package" spellcheck="false" />
                 <div id="project-apps" role="group" aria-labelledby="project-app-heading"></div>
                 <fieldset class="segmented" aria-label="Cách mở app">
                   <label><input type="radio" name="project-mode" checked /><span>Mở lại app</span></label>
@@ -220,47 +245,43 @@
                   <option value="cmd">Terminal: cmd</option>
                   <option value="powershell">Terminal: Windows PowerShell</option>
                   <option value="pwsh">Terminal: PowerShell 7 (pwsh)</option>
-                  <option value="copy">Chỉ copy lệnh</option>
+                  <option value="copy">Chỉ chép lệnh</option>
                 </select>
               </label>
-              <button id="project-run" class="primary" aria-describedby="project-run-state" disabled>Chạy</button>
+              <button id="project-run" class="primary" aria-describedby="project-run-state" disabled><svg aria-hidden="true"><use href="#i-play"/></svg><span>Chạy</span></button>
               <small id="project-run-state" role="status"></small>
             </footer>
           </div>
           <div id="project-view">
-            <p id="project-host-only" hidden>Action này chạy trên máy tính, không cần thiết bị.</p>
-            <div id="project-device-view" hidden>
-              <div id="project-device-panel">
-                <h2 id="project-devices-heading">Thiết bị</h2>
-                <p id="project-devices-empty" hidden>Chưa có thiết bị sẵn sàng.</p>
-                <div id="project-devices" role="group" aria-labelledby="project-devices-heading"></div>
-                <ul id="project-issues"></ul>
-              </div>
+            <p id="project-host-only" hidden>Lệnh này chạy trên máy tính, không cần thiết bị.</p>
+            <div id="project-devices" role="group" aria-label="Máy chạy project"></div>
+            <div id="project-area">
               <div id="project-screen-slot"></div>
+              <div id="project-split" role="separator" tabindex="0" aria-label="Đổi cỡ đầu ra"
+                aria-controls="project-output-panel" aria-valuemin="15" aria-valuemax="85" title="Kéo để đổi cỡ, bấm đúp để đặt lại" hidden></div>
+              <section id="project-output-panel" aria-labelledby="project-output-title" hidden>
+                <div class="actions">
+                  <h2 id="project-output-title"></h2>
+                  <input id="project-output-filter" type="search" title="Ctrl+F" placeholder="Lọc" aria-label="Lọc đầu ra" spellcheck="false" />
+                  <button id="project-stop">Dừng</button>
+                  <button id="project-close">Đóng</button>
+                  <button id="project-output-side" class="icon" aria-controls="project-output">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 4v16"/></svg>
+                  </button>
+                  <button id="project-output-min" class="icon" aria-controls="project-output">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <button id="project-output-max" class="icon" aria-controls="project-output">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
+                  </button>
+                </div>
+                <pre id="project-output" class="output" tabindex="0" aria-label="Đầu ra của project"></pre>
+                <form id="project-input">
+                  <input placeholder="Lệnh Frida, ví dụ %reload" aria-label="Gửi vào project đang chạy" autocomplete="off" spellcheck="false" />
+                  <button>Gửi</button>
+                </form>
+              </section>
             </div>
-            <div id="project-split" role="separator" tabindex="0" aria-label="Đổi cỡ đầu ra"
-              aria-controls="project-output-panel" aria-valuemin="15" aria-valuemax="85" title="Kéo để đổi cỡ, bấm đúp để đặt lại" hidden></div>
-            <section id="project-output-panel" aria-label="Project đang chạy" hidden>
-              <div class="actions">
-                <div id="project-runs" class="actions" role="group" aria-label="Chọn đầu ra"></div>
-                <button id="project-stop">Dừng</button>
-                <button id="project-close">Đóng</button>
-                <button id="project-output-side" class="icon" aria-controls="project-output">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 4v16"/></svg>
-                </button>
-                <button id="project-output-min" class="icon" aria-controls="project-output">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-                </button>
-                <button id="project-output-max" class="icon" aria-controls="project-output">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
-                </button>
-              </div>
-              <pre id="project-output" class="output" tabindex="0" aria-label="Đầu ra của project"></pre>
-              <form id="project-input">
-                <input placeholder="Lệnh Frida, ví dụ %reload" aria-label="Gửi vào project đang chạy" autocomplete="off" spellcheck="false" />
-                <button>Gửi</button>
-              </form>
-            </section>
           </div>
         </section>
         <div class="tab-scroll" id="frida-tools">
@@ -313,11 +334,17 @@
             <option value="E">Từ Error</option>
             <option value="F">Chỉ Fatal</option>
           </select>
-          <input id="log-filter" type="search" placeholder="Lọc theo chữ" aria-label="Lọc theo chữ" />
+          <input id="log-filter" type="search" title="Ctrl+F" placeholder="Lọc theo chữ" aria-label="Lọc theo chữ" />
           <button id="log-clear">Xoá</button>
           <button id="log-save">Lưu file</button>
         </div>
         <div id="log-output" class="output" tabindex="0" role="log" aria-live="off" aria-label="Log thiết bị"></div>
+        <div id="log-empty" class="empty">
+          <svg class="drawing" aria-hidden="true"><use href="#i-empty"/></svg>
+          <p></p>
+          <button id="log-start">Bắt đầu</button>
+          <button data-go-devices>Chọn thiết bị</button>
+        </div>
         <small id="log-status"></small>
       </section>
 
@@ -327,7 +354,7 @@
           <label class="inline">Thiết bị đích <select id="adb-target"></select></label>
           <button id="adb-clear" type="button">Xoá</button>
         </header>
-        <pre id="adb-output" class="output" tabindex="0" aria-label="Đầu ra lệnh adb"></pre>
+        <pre id="adb-output" class="output" tabindex="0" data-empty="Gõ lệnh vào ô bên dưới rồi Enter, không cần gõ chữ adb." aria-label="Đầu ra lệnh adb"></pre>
         <form id="adb-form">
           <input id="adb-line" placeholder="shell getprop ro.product.cpu.abi" aria-label="Lệnh adb" autocomplete="off" spellcheck="false" />
           <button id="adb-run" type="submit">Chạy</button>
@@ -337,9 +364,34 @@
       </section>
 
       <section class="tab" id="tab-changelog" hidden>
-        <header class="tab-header"><h1>Changelog</h1></header>
+        <header class="tab-header"><h1>Có gì mới</h1></header>
         <div class="tab-scroll" tabindex="0" aria-label="Các thay đổi theo phiên bản">
           <div class="content">
+            <h2>0.9.0</h2>
+            <ul>
+              <li>Thu gọn được cột chọn project, lệnh npm và app ở trang Project. Khi thu gọn vẫn bấm Chạy được.</li>
+              <li>Trang Project có một hàng máy: tích để chạy, bấm tên để xem riêng màn hình và đầu ra của máy đó, bấm Tất cả để xem gộp.</li>
+              <li>Đầu ra của nhiều máy hiện chung một chỗ, lọc được, dừng hoặc gửi lệnh cho tất cả cùng lúc. Phím mũi tên lên gọi lại lệnh đã gõ.</li>
+              <li>Đầu ra mặc định nằm bên cạnh màn hình khi cửa sổ đủ rộng. Cửa sổ thấp thì xem từng phần thay vì thu màn hình quá nhỏ.</li>
+              <li>Mỗi máy có số và màu riêng, đổi số trong menu ⋯ của máy hoặc của màn hình.</li>
+              <li>Danh sách thiết bị có cột kết nối, proxy và Frida, thấy ngay máy nào sẵn sàng. Máy đã nhớ qua cả USB lẫn Wi-Fi chỉ hiện một dòng.</li>
+              <li>Bấm Ctrl+K (hoặc nút Tìm) để tìm app, máy hoặc việc rồi Enter. Gõ không dấu vẫn khớp, thêm tên máy hoặc việc để lọc, ví dụ “vi log”. Ctrl+K không còn được gửi vào điện thoại.</li>
+              <li>Phím tắt: Alt+1 tới Alt+9 tới máy có số đó, Ctrl+F vào ô lọc, Ctrl+Enter chạy project, Ctrl+6 mở trang này. Danh sách app đi bằng phím mũi tên.</li>
+              <li>Mở màn hình của mọi máy đã chọn cùng lúc.</li>
+              <li>Hộp xác nhận nói rõ việc sẽ làm và không làm đứng các màn hình đang mở.</li>
+              <li>Danh sách app gọn hơn, gộp Đang chạy và Đã cài làm một, app đang chạy ở trên.</li>
+              <li>Chuyển động ngắn khi mở ngăn bên, menu, hộp thoại và khi đổi chỗ màn hình. Nút đang chờ có vòng quay, việc vừa xong có hàng sáng lên. Tắt hiệu ứng trong Windows thì app cũng không chuyển động.</li>
+              <li>Trang trống có chỉ dẫn và nút để bắt đầu. Biểu tượng vẽ cùng một kiểu, có biểu tượng USB và Wi-Fi trước địa chỉ.</li>
+              <li>Từ ngữ thống nhất hơn: “Chép” thay cho “Copy”, “Lệnh npm” thay cho “Action”, “Bỏ qua kiểm tra” thay cho “Vẫn chạy”.</li>
+              <li>Thông báo chuyển lên đầu cửa sổ, không còn che ô gõ lệnh.</li>
+              <li>Mở, dừng hay làm mới app không còn làm danh sách cuộn về đầu.</li>
+              <li>Ô tìm app tìm trong mọi app đã cài, kể cả app chưa chạy và app hệ thống.</li>
+              <li>Log lọc được theo một phần tên package.</li>
+              <li>Nhớ mục Frida, các máy đã chọn và cách mở app của từng project cho lần mở sau.</li>
+              <li>Sửa khung màn hình bị vỡ khi tên máy dài, và tablet hiện nhầm khung dọc lúc mới mở.</li>
+              <li>Chữ nhỏ và chữ gợi ý dễ đọc hơn.</li>
+              <li>Bỏ nút ẩn thanh bên trái.</li>
+            </ul>
             <h2>0.8.0</h2>
             <ul>
               <li>Đầu ra của project có màu, kéo giãn, phóng to và thu gọn được, đặt bên dưới hoặc bên cạnh màn hình.</li>
@@ -409,7 +461,7 @@
           <h2 id="drawer-title" tabindex="-1"></h2>
           <p id="drawer-serial" hidden></p>
         </div>
-        <button id="drawer-close" type="button" aria-label="Đóng ngăn bên">✕</button>
+        <button id="drawer-close" type="button" class="icon" aria-label="Đóng ngăn bên" title="Đóng ngăn bên"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </header>
       <div class="drawer-body">
         <div id="drawer-connect" hidden>

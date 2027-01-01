@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { wait } from './motion.ts';
 import { withNotice } from './notice.ts';
 import {
   actOnToolDevice, fridaMatches, isToolBusy, pullApk, readAppNames, readApps, readFrida, requestLog, toolBusyChanges, type ToolDevice,
@@ -144,10 +145,10 @@ function paragraph(panel: HTMLElement, text: string, kind = '') {
   return line;
 }
 
-function button(panel: HTMLElement, label: string, action: () => void) {
+function button(panel: HTMLElement, label: string, action: () => unknown) {
   const control = document.createElement('button');
   control.textContent = label;
-  control.onclick = action;
+  control.onclick = () => void wait(control, action());
   panel.append(control);
 }
 
@@ -161,7 +162,7 @@ function actions(panel: HTMLElement) {
 function deviceAction(panel: HTMLElement, label: string, progress: string, action: (serial: string) => Promise<string>) {
   const context = quick;
   button(panel, label, () => {
-    if (quick === context && context?.connected) void actOnToolDevice(context.device, progress, action);
+    if (quick === context && context?.connected) return actOnToolDevice(context.device, progress, action);
   });
 }
 

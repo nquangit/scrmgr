@@ -1,4 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { icon as symbol } from './icon.ts';
+import { markBadge, markLabel } from './marks.ts';
 import * as protocol from './protocol.ts';
 import { Action, FINGER_ID } from './protocol.ts';
 
@@ -206,16 +208,19 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   const title = document.createElement('h2');
   title.textContent = session.name;
   title.title = serial;
+  title.prepend(markBadge(serial));
   const zoomButton = button('Xem một máy', onZoom, 'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4');
   zoomButton.setAttribute('aria-pressed', 'false');
-  header.append(title, zoomButton, button('Đóng màn hình', close, 'm6 6 12 12M18 6 6 18'));
+  const closeButton = button('Đóng màn hình', close);
+  closeButton.replaceChildren(symbol('close'));
+  header.append(title, zoomButton, closeButton);
 
   const view = document.createElement('div');
   view.className = 'view';
   canvas.tabIndex = 0;
   const hint = document.createElement('span');
   hint.className = 'keyboard-hint';
-  hint.textContent = 'F6 để thoát bàn phím';
+  hint.textContent = 'F6 để thoát bàn phím, Ctrl+K để tìm';
   hint.setAttribute('aria-hidden', 'true');
   canvas.setAttribute('aria-label', `Màn hình ${session.name}. ${hint.textContent}`);
   view.append(canvas, hint);
@@ -230,7 +235,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   const menu = document.createElement('details');
   menu.className = 'action-menu screen-menu';
   const summary = document.createElement('summary');
-  summary.innerHTML = icon('M5 12h.1m6.9 0h.1m6.9 0h.1');
+  summary.append(symbol('more'));
   label(summary, 'Điều khiển khác');
   const items = document.createElement('div');
   items.className = 'menu-items';
@@ -275,7 +280,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     summary.focus();
     action();
   });
-  items.append(overflow, qualityLabel,
+  items.append(overflow, qualityLabel, markLabel(serial),
     menuItem('Chụp màn hình', onScreenshot),
     menuItem('Tắt đèn màn hình điện thoại', () => input(protocol.setDisplayPower(false))),
     menuItem('Bật đèn màn hình điện thoại', () => input(protocol.setDisplayPower(true))),
@@ -318,7 +323,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   };
   return {
     element, zoomButton, close,
-    get ratio() { return hasFrame ? canvas.width / canvas.height : options.ratio ?? 0.45; },
+    get ratio() { return size ? size.width / size.height : options.ratio ?? 0.45; },
     receive(message) { if (size) send(protocol.retarget(message, size)); },
     setVisible(next) {
       if (visible === next) return;

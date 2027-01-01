@@ -1,43 +1,64 @@
 import { runCommand } from './adb.ts';
+import { ansiReader } from './ansi.ts';
 import { deviceSerials, type MergedDevice } from './devices.ts';
-import { syncList } from './list.ts';
-import { outputText, outputView } from './output.ts';
+import { inputHistory, recallLine, rememberLine } from './history.ts';
+import { markBadge } from './marks.ts';
+import { linesView } from './output.ts';
 import { config, save } from './store.ts';
 
-interface Run {
-  key: string;
+export interface Run {
   label: string;
-  /** Serials of the device it runs on. None for a script that only uses the computer. */
-  serials: string[];
-  output: ReturnType<typeof outputText>;
+  /** What runs, such as the script and the app. */
+  title: string;
+  /** Serials of the device it runs on, or a key of its own for a script that only uses the computer. */
+  ids: string[];
+  device: boolean;
+  read: ReturnType<typeof ansiReader>;
+  /** Why it failed. */
+  error?: string;
   command?: ReturnType<typeof runCommand>;
   ended?: Promise<void>;
   stopping: boolean;
 }
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-const isOn = (run: Run, device: MergedDevice) => deviceSerials(device).some((serial) => run.serials.includes(serial));
+const isOn = (run: Run, ids: string[]) => ids.some((id) => run.ids.includes(id));
+export const computerRun = (project: string, script: string) => `${project}\n${script}`;
+/** With less height than this, a screen above the output would be too small to use. */
+const ROOM = 560;
 
 /** The project scripts that run inside the app, one per device or computer script. */
 export function setupRuns(changed: () => void) {
   const panel = $('#project-output-panel');
-  const choices = $('#project-runs');
+  const title = $('#project-output-title');
+  const filter = $<HTMLInputElement>('#project-output-filter');
   const stop = $<HTMLButtonElement>('#project-stop');
   const close = $<HTMLButtonElement>('#project-close');
   const form = $<HTMLFormElement>('#project-input');
   const input = form.querySelector('input')!;
-  const view = outputView($('#project-output'), outputText());
+  const send = form.querySelector('button')!;
+  const typed = inputHistory();
+  const output = $('#project-output');
   const page = $('#frida-project');
-  const area = $('#project-view');
+  const area = $('#project-area');
+  const slot = $('#project-screen-slot');
   const split = $('#project-split');
   const minimize = $<HTMLButtonElement>('#project-output-min');
   const maximize = $<HTMLButtonElement>('#project-output-max');
   const beside = $<HTMLButtonElement>('#project-output-side');
   let size: 'min' | 'max' | undefined;
   let runs: Run[] = [];
-  let current: Run | undefined;
+  /** The runs whose output is shown. */
+  let current: Run[] = [];
+  let currentKey = '';
+  /** There is room for either the screens or the output. */
+  let tight = false;
+  let screensFirst = false;
+  const view = linesView<Run>(output, ({ source, text }) =>
+    current.includes(source) && text.toLowerCase().includes(filter.value.trim().toLowerCase()), ({ ids }) => markBadge(ids[0]));
   // Covers a change of size as well as coming back to this page.
-  new ResizeObserver(view.restoreScroll).observe($('#project-output'));
+  new ResizeObserver(view.restoreScroll).observe(output);
+  filter.oninput = view.filter;
 
   function setSize(value: typeof size) {
     size = value;
@@ -49,13 +70,17 @@ export function setupRuns(changed: () => void) {
       button.setAttribute('aria-label', button.title);
     }
   }
-  minimize.onclick = () => setSize(size === 'min' ? undefined : 'min');
-  maximize.onclick = () => setSize(size === 'max' ? undefined : 'max');
+  const toggleSize = (value: typeof size) => {
+    setSize(size === value ? undefined : value);
+    changed();
+  };
+  minimize.onclick = () => toggleSize('min');
+  maximize.onclick = () => toggleSize('max');
   setSize(undefined);
 
   // A narrow window has no room for both, so the output goes below.
   const wide = matchMedia('(min-width: 1000px)');
-  const isBeside = () => config.outputBeside && wide.matches;
+  const isBeside = () => !config.outputBelow && wide.matches;
 
   function resize(percent: number) {
     const value = Math.round(Math.min(85, Math.max(15, percent)));
@@ -67,17 +92,28 @@ export function setupRuns(changed: () => void) {
   function place() {
     page.classList.toggle('output-beside', isBeside());
     split.setAttribute('aria-orientation', isBeside() ? 'vertical' : 'horizontal');
-    beside.setAttribute('aria-pressed', String(config.outputBeside));
-    beside.title = config.outputBeside ? 'Đặt đầu ra bên dưới màn hình' : 'Đặt đầu ra bên cạnh màn hình';
+    beside.setAttribute('aria-pressed', String(!config.outputBelow));
+    beside.title = config.outputBelow ? 'Đặt đầu ra bên cạnh màn hình' : 'Đặt đầu ra bên dưới màn hình';
     beside.setAttribute('aria-label', beside.title);
     resize(currentSize());
   }
+  /** Returns whether it changed what has room. */
+  function fit() {
+    if (!area.clientHeight) return false;
+    const before = tight;
+    tight = !size && !isBeside() && !slot.hidden && !panel.hidden && area.clientHeight < ROOM;
+    page.classList.toggle('output-tight', tight);
+    page.classList.toggle('screens-first', screensFirst);
+    return tight !== before;
+  }
   place();
   wide.onchange = place;
+  new ResizeObserver(() => { if (fit()) changed(); }).observe(area);
   beside.onclick = () => {
-    config.outputBeside = !config.outputBeside;
+    config.outputBelow = !config.outputBelow;
     save();
     place();
+    changed();
   };
   split.onpointerdown = (event) => {
     if (event.button === 0) split.setPointerCapture(event.pointerId);
@@ -112,12 +148,18 @@ export function setupRuns(changed: () => void) {
     }
   }
 
+  /** A line from the app itself, so it does not take over the colour of the output before it. */
+  const note = (run: Run, line: string) => view.write(run, run.read(`\x1b[0m${view.isOpen(run) ? '\n' : ''}${line}\n`));
+  const fail = (run: Run) => (error: unknown) => note(run, String(error));
+
   async function watch(run: Run, command: NonNullable<Run['command']>) {
     try {
       const code = await command.done;
-      view.appendLine(run.output, code === null ? '(đã dừng)' : `(đã kết thúc, mã thoát ${code})`);
+      note(run, code === null ? '(đã dừng)' : `(đã kết thúc, mã thoát ${code})`);
+      if (code) run.error = `lỗi, mã thoát ${code}`;
     } catch (error) {
-      view.appendLine(run.output, String(error));
+      note(run, String(error));
+      run.error = 'lỗi';
     } finally {
       run.command = undefined;
       run.stopping = false;
@@ -126,72 +168,82 @@ export function setupRuns(changed: () => void) {
   }
 
   stop.onclick = () => {
-    const run = current;
-    if (run?.command && !run.stopping) stopRun(run).catch((error) => view.appendLine(run.output, String(error)));
+    for (const run of current) if (run.command && !run.stopping) stopRun(run).catch(fail(run));
   };
   close.onclick = () => {
-    if (!current || current.command) return;
-    runs = runs.filter((run) => run !== current);
+    const ended = current.filter((run) => !run.command);
+    runs = runs.filter((run) => !ended.includes(run));
+    ended.forEach(view.remove);
     changed();
   };
+  input.onkeydown = (event) => recallLine(typed, input, event);
   form.onsubmit = (event) => {
     event.preventDefault();
-    const run = current;
-    if (!run?.command) return;
-    run.command.send(`${input.value}\n`).catch((error) => view.appendLine(run.output, String(error)));
+    for (const run of current) run.command?.send(`${input.value}\n`).catch(fail(run));
+    rememberLine(typed, input.value);
     input.value = '';
   };
 
   return {
     /** Brings back what a maximized output covers. */
     restoreSize: () => { if (size === 'max') setSize(undefined); },
-    isRunning: (device: MergedDevice) => runs.some((run) => run.command && isOn(run, device)),
+    /** When only one of the screens and the output is shown, which one. */
+    get alone() { return size === 'max' || (tight && !screensFirst) ? 'output' : tight ? 'screens' : undefined; },
+    /** Which of them is shown when there is no room for both. */
+    showScreens(value: boolean) {
+      screensFirst = value;
+      if (value && size === 'max') setSize(undefined);
+      fit();
+    },
+    /** The runs on `only`, the device whose page this is on or null if it is gone, and those on the computer. */
+    list: (only?: MergedDevice | null) => only === undefined ? runs
+      : runs.filter((run) => !run.device || (only && isOn(run, deviceSerials(only)))),
     /** Resolves once the script runs. What already runs on the same device is stopped first. */
-    async start(device: MergedDevice | undefined, project: string, script: string, args: Record<string, unknown>) {
-      let run = runs.find((run) => device ? isOn(run, device) : run.key === `${project}\n${script}`);
+    async start(device: MergedDevice | undefined, project: string, script: string, title: string, args: Record<string, unknown>) {
+      const ids = device ? deviceSerials(device) : [computerRun(project, script)];
+      let run = runs.find((run) => isOn(run, ids));
       if (!run) {
-        run = { key: device?.serial ?? `${project}\n${script}`, label: '', serials: [], output: outputText(), stopping: false };
+        run = { label: '', title, ids, device: Boolean(device), read: ansiReader(), stopping: false };
         runs.push(run);
       }
       if (run.command) {
         await stopRun(run);
         await run.ended;
       }
-      run.label = device?.model ?? script;
-      run.serials = device ? deviceSerials(device) : [];
-      const { output } = run;
-      view.appendLine(output, `$ npm run ${script}`);
-      const command = run.command = runCommand('frida_run_project', args, (text) => view.append(output, text));
-      run.ended = watch(run, command);
-      current = run;
+      const started = run;
+      Object.assign(started, { label: device?.model ?? script, title, ids, error: undefined });
+      note(started, `$ npm run ${script}`);
+      const command = started.command = runCommand('frida_run_project', args, (text) => view.write(started, started.read(text)));
+      started.ended = watch(started, command);
+      screensFirst = false;
       changed();
       await Promise.race([command.started, command.done]);
     },
-    /** `only` is the device whose page this is on, or null if it is gone. */
-    render(only?: MergedDevice | null) {
-      const shown = only === undefined ? runs : runs.filter((run) => !run.serials.length || (only && isOn(run, only)));
-      if (!current || !shown.includes(current)) current = shown.at(-1);
-      panel.hidden = split.hidden = !current;
-      if (!current) {
-        setSize(undefined);
-        return;
+    /** Shows the output of `shown`, or only of the one that `focus` names. */
+    render(shown: Run[], focus?: string[]) {
+      panel.hidden = split.hidden = !shown.length;
+      if (!shown.length) setSize(undefined);
+      current = focus ? shown.filter((run) => isOn(run, focus)) : shown;
+      const key = JSON.stringify(current.map(({ ids }) => ids));
+      if (key !== currentKey) {
+        currentKey = key;
+        view.filter();
       }
-      const names = shown.map(({ label }) => label);
-      syncList(choices, shown, ({ key }) => key, () => document.createElement('button'), (button, run) => {
-        const name = names.indexOf(run.label) === names.lastIndexOf(run.label) || !run.serials.length
-          ? run.label : `${run.label} (${run.serials[0]})`;
-        button.textContent = `${name} · ${run.stopping ? 'đang dừng' : run.command ? 'đang chạy' : 'đã kết thúc'}`;
-        button.title = run.serials[0] ?? run.key.split('\n')[0];
-        button.setAttribute('aria-pressed', String(run === current));
-        button.onclick = () => {
-          current = run;
-          changed();
-        };
-      });
-      view.show(current.output);
-      stop.disabled = !current.command || current.stopping;
-      close.disabled = Boolean(current.command);
-      form.hidden = !current.command;
+      output.classList.toggle('merged', current.length > 1);
+      const titles = new Set(current.map((run) => run.title));
+      title.textContent = title.title = !current.length ? 'Chưa chạy trên máy này'
+        : titles.size > 1 ? `Đầu ra của ${current.length} lượt chạy` : current[0].title;
+      const running = current.filter((run) => run.command);
+      const refocus = document.activeElement === stop && !running.length;
+      stop.hidden = !running.length;
+      stop.textContent = running.length > 1 ? 'Dừng tất cả' : 'Dừng';
+      stop.disabled = running.every((run) => run.stopping);
+      close.hidden = running.length > 0 || !current.length;
+      if (refocus) close.focus({ preventScroll: true });
+      form.hidden = !running.length;
+      input.placeholder = running.length > 1 ? 'Lệnh Frida cho mọi máy đang chạy, ví dụ %reload' : 'Lệnh Frida, ví dụ %reload';
+      send.textContent = running.length > 1 ? 'Gửi tất cả' : 'Gửi';
+      fit();
     },
   };
 }

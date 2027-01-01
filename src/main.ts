@@ -4,25 +4,36 @@ import { openScreen, qualities, type Screen } from './screen.ts';
 import { config, save } from './store.ts';
 import { addActivity, reportError, reportPoll, showActionNotice, showForgetNotice, withNotice } from './notice.ts';
 import {
-  actOnToolDevice, connectedTarget, fridaSectionChanges, isProjectSection, isToolBusy, logRequests, projectRequests,
-  readFrida, rememberedTarget, selectFridaSection, setToolDevices, setToolTarget, showToolTab, targetChanges, toolBusyChanges,
+  actOnToolDevice, connectedTarget, fridaSectionChanges, isProjectSection, isToolBusy, loadAppCommands, logRequests, projectRequests,
+  fridaMatches, readFrida, readFridaHostVersion, readFridaStatus, rememberedTarget, selectFridaSection, setToolDevices, setToolTarget, showToolTab, targetChanges, toolBusyChanges,
   type ToolDevice,
 } from './tools.ts';
 import { closeDrawer, escapeDrawer, openDeviceDrawer, renderQuickFrida, setDrawerDevices } from './drawer.ts';
 import { restoreAdbScroll } from './console.ts';
 import { listenForApks } from './install.ts';
 import { Broadcast } from './broadcast.ts';
-import { deviceSerials, mergeConnections, type Device, type MergedDevice } from './devices.ts';
+import { SAVED, assignMarks, deviceSerials, mergeConnections, type Device, type MergedDevice } from './devices.ts';
+import { ask } from './ask.ts';
+import { icon } from './icon.ts';
+import { syncList } from './list.ts';
+import { animate, flash, wait } from './motion.ts';
+import { markBadge, markLabel, updateMarks } from './marks.ts';
+import { rowMenu } from './menu.ts';
+import { openPalette, type Command } from './palette.ts';
 import { followApp, restoreLogScroll } from './log.ts';
 import { setupRunPage } from './run.ts';
 import { pickCaFile, readCaFile, setupBulk } from './bulk.ts';
 
-const SAVED = 'saved';
-const stateLabels = new Map([
-  [SAVED, 'chưa kết nối'],
-  ['unauthorized', 'chưa cho phép gỡ lỗi, hãy chấp nhận trên điện thoại'],
-  ['offline', 'ngoại tuyến'],
-]);
+const stateLabel = ({ state, wifi }: Device) => state === 'unauthorized'
+  ? 'Chưa cho phép gỡ lỗi. Mở khoá điện thoại rồi bấm Cho phép.'
+  : state === 'offline' ? `Mất liên lạc. ${wifi ? 'Ngắt kết nối rồi kết nối lại.' : 'Rút cáp rồi cắm lại.'}` : state;
+
+/** A column of the device list. */
+interface Cell {
+  text: string;
+  tone?: 'on' | 'bad';
+  title?: string;
+}
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const stage = $('#screen-stage');
@@ -37,6 +48,7 @@ const main = $('main');
 const grid = $('#screens');
 const choices = $('#screen-choices');
 const badge = $('#screen-count');
+const openProjectScreen = $<HTMLButtonElement>('#open-project-screen');
 const tabs = ['screens', 'devices', 'frida', 'log', 'adb', 'changelog'] as const;
 const deviceTabs = ['overview', 'apps', 'frida', 'log', 'adb'] as const;
 type Tab = (typeof tabs)[number];
@@ -59,10 +71,16 @@ const clipboard = $<HTMLInputElement>('#clipboard');
 const sessionOptions = [keepAwake, clipboard];
 /** Every ready connection, including those merged into one row of `devices`. */
 let connections: Device[] = [];
+/** Every connection, also those that are not ready. */
+let online: Device[] = [];
 let devices: MergedDevice[] = [];
 /** The HTTP proxy of each ready device in `devices`, once it has been read. */
 const proxies = new Map<string, { address: string | null; broken: boolean }>();
 const proxyReads = new Map<string, symbol>();
+/** What the list says about `frida-server`. Read when a phone connects and after actions, not on every poll. */
+const fridas = new Map<string, Cell>();
+const fridaReads = new Map<string, symbol>();
+let hostVersion: ReturnType<typeof readFridaHostVersion> | undefined;
 let rendered = '';
 let refreshQueue = Promise.resolve();
 
@@ -127,7 +145,11 @@ function showTab(tab: Tab | 'device', section = deviceTab) {
   updateStage();
   if (panel === 'adb') restoreAdbScroll();
   if (panel === 'log') restoreLogScroll();
-  if (tab === 'devices') for (const serial of proxyReads.keys()) void readProxy(serial);
+  if (tab === 'devices') {
+    hostVersion = undefined;
+    for (const serial of proxyReads.keys()) void readProxy(serial);
+    for (const serial of fridaReads.keys()) void readFridaCell(serial);
+  }
   showToolTab(panel === 'apps' || panel === 'frida' ? panel : undefined);
 }
 
@@ -186,10 +208,11 @@ async function withDeviceLock(serials: readonly string[], action: () => Promise<
 
 async function onDevice<T>(device: Device, progress: string, done: string | ((result: T) => string) | undefined, action: () => Promise<T>) {
   await withDeviceLock([device.serial], async () => {
-    await withNotice(progress, async () => {
+    const ended = await withNotice(progress, async () => {
       const result = await action();
       return typeof done === 'function' ? done(result) : done ?? (typeof result === 'string' ? result : undefined);
     }, device.model);
+    if (ended) flash(Array.from($('#devices-ready').children).find((row) => (row as HTMLElement).dataset.key === device.serial));
   });
 }
 
@@ -207,19 +230,23 @@ async function rebootDevice(serial: string) {
 }
 
 async function installDeviceCa(device: Device, address: string, file?: File) {
-  const { serial, model } = device;
+  const { serial } = device;
   let installed = false;
   await onDevice(device, 'Đang cài CA…', ({ needsReboot, message }) => {
     installed = needsReboot;
     return message;
   }, async () => installCa(serial, address, file && await readCaFile(file)));
-  if (!installed || !confirm(`Khởi động lại ${model} ngay để CA có hiệu lực?`)) return;
-  await onDevice(device, 'Đang khởi động lại điện thoại…', undefined, () => rebootDevice(serial));
+  if (installed) await askReboot(device, 'CA có hiệu lực sau khi khởi động lại. Màn hình và Frida của máy sẽ bị ngắt.');
+}
+
+async function askReboot(device: Device, detail: string) {
+  if (!await ask(`Khởi động lại ${device.model}?`, 'Khởi động lại', detail)) return;
+  await onDevice(device, 'Đang khởi động lại điện thoại…', undefined, () => rebootDevice(device.serial));
 }
 
 function screenshot(device: Device) {
   let message = '';
-  void onDevice(device, 'Đang chụp màn hình…', () => message, async () => {
+  return onDevice(device, 'Đang chụp màn hình…', () => message, async () => {
     message = await invoke<string>('screenshot', { serial: device.serial });
   });
 }
@@ -242,6 +269,10 @@ async function open(device: Device, replaced?: Screen) {
       broadcast.send(message, peers);
     },
     onZoom() {
+      if (stageInProject()) {
+        project.focusOn(project.focusedDevice() ? undefined : serial);
+        return;
+      }
       selectScreen(serial);
       zoomed = !zoomed;
       layout();
@@ -251,12 +282,10 @@ async function open(device: Device, replaced?: Screen) {
       const index = elements.indexOf(screen.element);
       const neighbor = elements[index + (before ? -1 : 1)];
       if (index === -1 || !neighbor) return;
-      if (before) neighbor.before(screen.element);
-      else neighbor.after(screen.element);
-      layout();
+      moveScreens(() => neighbor[before ? 'before' : 'after'](screen.element));
       screen.element.querySelector('summary')!.focus({ preventScroll: true });
     },
-    onScreenshot: () => screenshot(device),
+    onScreenshot: () => void screenshot(device),
     onQuality(quality) {
       const settings = config.devices[serial] ?? { model: device.model, wifi: device.wifi };
       config.devices[serial] = { ...settings, quality };
@@ -284,6 +313,18 @@ async function open(device: Device, replaced?: Screen) {
   layout();
 }
 
+/** Moves screens, which slide to their new places. Their size does not change on the way, so no video is scaled. */
+function moveScreens(move: () => void) {
+  const before = screenElements().map((element) => [element, element.getBoundingClientRect()] as const);
+  move();
+  layout();
+  for (const [element, from] of before) {
+    const to = element.getBoundingClientRect();
+    if (!from.width || !to.width || (from.x === to.x && from.y === to.y)) continue;
+    animate(element, { translate: [`${from.x - to.x}px ${from.y - to.y}px`, '0px 0px'] }, 180);
+  }
+}
+
 async function openDeviceScreen(device: MergedDevice) {
   const group = devices.find((item) => item.serial === device.serial || item.others?.some(({ serial }) => serial === device.serial)) ?? device;
   const connections = [group, ...(group.others ?? [])];
@@ -295,6 +336,28 @@ async function openDeviceScreen(device: MergedDevice) {
   }
   await onDevice(device, 'Đang mở màn hình…', '', () => open(device));
   if (screens.has(device.serial)) return device.serial;
+}
+
+/** Goes to the screen of `device` on its tab, and opens it if needed. */
+async function showDeviceScreen(device: MergedDevice) {
+  const serial = await openDeviceScreen(device);
+  if (!serial) return;
+  // The stage must be on the tab first, as each place remembers its own screen.
+  showTab('screens');
+  selectScreen(serial);
+  layout();
+  return serial;
+}
+
+const typeOn = (serial?: string) => screens.get(serial ?? '')?.element.querySelector('canvas')!.focus({ preventScroll: true });
+
+/** For opening several at once. The caller holds the lock of the device. */
+async function openLockedScreen(serial: string) {
+  const group = devices.find((device) => deviceSerials(device).includes(serial));
+  if (!group) throw 'Đã ngắt kết nối';
+  if (deviceSerials(group).some((item) => screens.has(item))) return 'Màn hình đang mở.';
+  await open(group);
+  return 'Đã mở màn hình.';
 }
 
 const stageInProject = () => stage.parentElement === projectSlot;
@@ -334,7 +397,7 @@ function renderChoices(elements: HTMLElement[], selected: string | undefined) {
     renderedChoices = key;
     choices.replaceChildren(...entries.map(({ serial, label }) => {
       const button = document.createElement('button');
-      button.textContent = label;
+      button.append(markBadge(serial), label);
       button.dataset.serial = serial;
       button.onclick = () => {
         selectScreen(serial);
@@ -361,11 +424,20 @@ function layout() {
   screenToggle.textContent = pinned ? 'Ẩn màn hình' : hasScreen ? 'Hiện màn hình' : 'Mở màn hình';
   const elements = screenElements();
   const inProject = stageInProject();
+  // On the project page the device row says which phone is shown.
+  const focused = inProject ? project.focusedDevice() : undefined;
+  const focusedSerial = focused && elements.map((element) => element.dataset.serial!).find((serial) => deviceSerials(focused).includes(serial));
+  const closed = focused && !focusedSerial;
+  const noDevices = inProject && !connections.length;
   const empty = $('#no-screens');
-  empty.hidden = elements.length > 0;
-  empty.querySelector('p')!.textContent = inProject ? 'Màn hình của máy đã chọn mở ở đây khi bấm Chạy.'
+  empty.hidden = elements.length > 0 && !closed;
+  empty.querySelector('p')!.textContent = closed ? `Chưa mở màn hình của ${focused.model}.`
+    : noDevices ? 'Chưa có thiết bị sẵn sàng.'
+    : inProject ? 'Màn hình của máy đã chọn mở ở đây khi bấm Chạy.'
     : 'Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.';
-  empty.querySelector('button')!.hidden = inProject;
+  empty.querySelector('button')!.hidden = inProject && !noDevices;
+  openProjectScreen.hidden = !closed || !connections.some(({ serial }) => serial === focused.serial);
+  openProjectScreen.disabled = Boolean(focused && deviceBusy(focused));
   if (screens.size < 2) zoomed = broadcast.enabled = false;
   const width = grid.clientWidth;
   const height = grid.clientHeight;
@@ -374,7 +446,7 @@ function layout() {
   broadcastButton.setAttribute('aria-pressed', String(broadcast.enabled));
   grid.classList.toggle('broadcast', broadcast.enabled && elements.length > 1);
   for (const [serial, screen] of screens) {
-    if (!belongsToStage(serial)) {
+    if (!belongsToStage(serial) || closed) {
       screen.element.hidden = true;
       screen.setVisible(false);
     }
@@ -384,6 +456,12 @@ function layout() {
     return;
   }
 
+  if (closed) {
+    choices.hidden = true;
+    return;
+  }
+
+  if (focusedSerial) projectCurrent = focusedSerial;
   let selected = inProject ? projectCurrent : current;
   if (!elements.some((element) => element.dataset.serial === selected)) {
     selected = elements[0]?.dataset.serial;
@@ -398,9 +476,17 @@ function layout() {
   // Keep the automatic threshold independent of the device picker.
   const rows = fitScreenRows(ratios, availableWidth, height + choices.offsetHeight - 2 * GAP, side, columns);
   autoSingle = columns === undefined && elements.length > 1 && rows.some((row) => row.some(([w]) => w < 150));
-  const single = zoomed || autoSingle;
-  choices.hidden = !single || elements.length < 2;
-  if (!choices.hidden) renderChoices(elements, selected);
+  const zoom = inProject ? Boolean(focusedSerial) : zoomed;
+  const single = zoom || autoSingle;
+  choices.hidden = !single || elements.length < 2 || Boolean(focusedSerial);
+  if (!choices.hidden && inProject) {
+    renderedChoices = '';
+    const note = document.createElement('small');
+    note.textContent = 'Không đủ chỗ cho mọi màn hình. Bấm tên máy để đổi.';
+    choices.replaceChildren(note);
+  } else if (!choices.hidden) {
+    renderChoices(elements, selected);
+  }
   const selectedScreen = single && selected ? screens.get(selected) : undefined;
   const singleSize = selectedScreen && fitScreens([selectedScreen.ratio], availableWidth, grid.clientHeight - 2 * GAP, side)[0];
 
@@ -418,8 +504,8 @@ function layout() {
       const isCurrent = serial === selected;
       element.hidden = single && !isCurrent;
       screen.setVisible(!element.hidden);
-      screen.zoomButton.hidden = elements.length < 2 || (autoSingle && !zoomed);
-      screen.zoomButton.setAttribute('aria-pressed', String(zoomed && isCurrent));
+      screen.zoomButton.hidden = elements.length < 2 || (autoSingle && !zoom);
+      screen.zoomButton.setAttribute('aria-pressed', String(zoom && isCurrent));
 
       const [w, h] = isCurrent && singleSize ? singleSize : size;
       const view = element.querySelector<HTMLElement>('.view')!;
@@ -440,7 +526,7 @@ function render() {
   for (const box of sessionOptions) box.disabled = busy.size > 0;
   // Rebuilding on every poll would drop keyboard focus.
   renderDevicePage();
-  const state = JSON.stringify([devices, [...busy], [...screens.keys()], [...proxies]]);
+  const state = JSON.stringify([devices, [...busy], [...screens.keys()], [...proxies], [...fridas]]);
   if (state === rendered) return;
   rendered = state;
   const focused = document.activeElement?.closest<HTMLElement>('.device-name, .bulk-select');
@@ -453,12 +539,14 @@ function render() {
     saved: devices.filter((d) => d.state === SAVED),
   };
   bulk.setDevices(groups.ready);
-  for (const [group, items] of Object.entries(groups)) {
+  syncList($('#devices-ready'), groups.ready, ({ serial }) => serial, createReadyRow, updateReadyRow);
+  for (const group of ['issues', 'saved'] as const) {
     const list = $(`#devices-${group}`);
-    list.replaceChildren(...items.map(deviceRow));
-    if (group !== 'ready') list.parentElement!.hidden = items.length === 0;
+    list.replaceChildren(...groups[group].map(otherRow));
+    list.parentElement!.hidden = groups[group].length === 0;
   }
-  if (previous) {
+  // The row is another one once the phone is reached another way.
+  if (previous && !focused?.isConnected) {
     const checkbox = focused?.matches('.bulk-select') && groups.ready.length >= 2;
     focusDeviceControl(deviceSerials(previous), checkbox ? '.bulk-select' : '.device-name');
   }
@@ -473,14 +561,16 @@ function focusDeviceControl(serials: string[], selector = '.device-name') {
   return Boolean(control);
 }
 
-function addButton(parent: HTMLElement, text: string, action: () => void) {
+/** `action` returns a promise if the button is to show that it is still working. */
+function addButton(parent: HTMLElement, text: string, action: () => unknown) {
   const button = document.createElement('button');
   button.textContent = text;
-  button.onclick = action;
+  button.onclick = () => void wait(button, action());
   parent.append(button);
   return button;
 }
 
+const linkIcon = ({ wifi }: Device) => wifi ? icon('wifi', 'Wi-Fi') : icon('usb', 'USB');
 const connectionLabel = ({ wifi, serial }: Device) => `${wifi ? 'Wi-Fi' : 'USB'} · ${serial}`;
 
 function disconnect(device: Device) {
@@ -509,82 +599,126 @@ function proxyLabel(proxy: { address: string | null; broken: boolean }) {
   return `Proxy ${proxy.address}${proxy.broken ? ' · mất đường về máy tính, điện thoại có thể không vào được mạng' : ''}`;
 }
 
-function deviceRow(device: MergedDevice) {
-  const { serial, state, model, wifi, others = [] } = device;
-  const all: Device[] = [device, ...others];
+function createReadyRow() {
   const item = document.createElement('li');
-  const info = document.createElement('div');
-  info.className = 'row-info';
-  if (state === 'device') {
-    if (bulk.ready.length >= 2) item.prepend(bulk.checkbox(device));
-    const name = addButton(info, model, () => openDevicePage(serial, 'overview'));
-    name.className = 'device-name';
-    name.dataset.serial = serial;
-  } else {
-    const name = document.createElement('strong');
-    name.textContent = model;
-    info.append(name);
+  item.innerHTML = '<input type="checkbox" class="bulk-select"><button class="device-name"></button>'
+    + '<div class="device-cells"><span></span><span></span><span></span></div><button class="device-open"></button>';
+  const current = () => devices.find(({ serial }) => serial === item.dataset.key)!;
+  const [name, open] = item.querySelectorAll('button');
+  name.onclick = () => openDevicePage(item.dataset.key!, 'overview');
+  open.onclick = () => void wait(open, showDeviceScreen(current()));
+  const { menu, items } = rowMenu('');
+  const menuButton = (action: (device: MergedDevice) => void) => addButton(items, '', () => {
+    menu.open = false;
+    action(current());
+  });
+  menuButton((device) => {
+    const address = config.proxy;
+    if (proxies.get(device.serial)?.address) void turnOffProxy(device);
+    else void onDevice(device, 'Đang bật proxy…', undefined, () => enableProxy(device.serial, address));
+  });
+  menuButton((device) => {
+    for (const link of [device, ...device.others ?? []]) if (link.wifi) void disconnect(link);
+  }).textContent = 'Ngắt Wi-Fi';
+  item.append(menu);
+  return item;
+}
+
+function updateReadyRow(item: HTMLLIElement, device: MergedDevice) {
+  const { serial, model, others = [] } = device;
+  const all: Device[] = [device, ...others];
+  const locked = deviceBusy(device);
+  const name = item.querySelector<HTMLButtonElement>('.device-name')!;
+  if (!item.querySelector('.mark')) {
+    item.querySelector('.menu-items')!.append(markLabel(serial));
+    name.append(markBadge(serial), document.createElement('span'), icon('next'));
   }
-  const detail = document.createElement('small');
-  detail.textContent = all.map(connectionLabel).join('\n');
-  if (state !== 'device') {
-    const label = document.createElement('span');
-    label.textContent = ` · ${stateLabels.get(state) ?? state}`;
-    label.classList.toggle('warn', state !== SAVED);
-    detail.append(label);
-  }
+  name.dataset.serial = serial;
+  name.querySelector('span:last-of-type')!.textContent = name.title = model;
+  bulk.bindCheckbox(item.querySelector('input')!, device);
+
   const proxy = proxies.get(serial);
-  if (proxy?.address) {
-    const label = document.createElement('span');
-    label.className = proxy.broken ? 'warn' : 'accent';
-    label.textContent = `\n${proxyLabel(proxy)}`;
-    detail.append(label);
+  const cells: Cell[] = [
+    { text: serial, title: all.map(connectionLabel).join('\n') },
+    !proxy ? { text: 'Đang đọc proxy…' } : !proxy.address ? { text: 'Không proxy' }
+      : { text: proxy.broken ? 'Proxy mất đường về' : `Proxy ${proxy.address}`, tone: proxy.broken ? 'bad' : 'on', title: proxyLabel(proxy) },
+    fridas.get(serial) ?? { text: 'Đang đọc Frida…' },
+  ];
+  for (const [i, cell] of item.querySelectorAll<HTMLElement>('.device-cells > span').entries()) {
+    const { text, tone, title } = cells[i];
+    cell.textContent = text;
+    cell.title = title ?? text;
+    cell.dataset.tone = tone ?? '';
   }
-  info.append(detail);
+
+  item.querySelector('.device-cells > span')!.prepend(...all.map(linkIcon));
+
+  const open = item.querySelector<HTMLButtonElement>('.device-open')!;
+  open.textContent = all.some(({ serial }) => screens.has(serial)) ? 'Xem màn hình' : 'Mở màn hình';
+  open.disabled = locked;
+  item.querySelector('summary')!.setAttribute('aria-label', `Thao tác khác cho ${model}`);
+  const [proxyButton, wifiButton] = item.querySelectorAll<HTMLButtonElement>('.menu-items > button');
+  proxyButton.textContent = proxy?.address ? 'Tắt proxy' : 'Bật proxy Burp';
+  proxyButton.disabled = wifiButton.disabled = locked;
+  wifiButton.hidden = !all.some(({ wifi }) => wifi);
+}
+
+/** A phone that is not ready, or only remembered. */
+function otherRow(device: MergedDevice) {
+  const { serial, state, model, wifi } = device;
+  const all: Device[] = [device, ...device.others ?? []];
+  const item = document.createElement('li');
+  const name = document.createElement('strong');
+  if (config.devices[serial]?.mark) name.append(markBadge(serial));
+  name.append(model);
+  const detail = document.createElement('small');
+  detail.title = all.map(connectionLabel).join(', ');
+  for (const link of all) {
+    const address = document.createElement('span');
+    address.className = 'address';
+    address.append(linkIcon(link), link.serial);
+    detail.append(address, ' ');
+  }
   const actions = document.createElement('div');
   actions.className = 'actions';
-  item.append(info, actions);
-
   const button = (text: string, action: () => void) => {
-    const b = addButton(actions, text, action);
-    b.disabled = deviceBusy(device);
-    return b;
+    addButton(actions, text, action).disabled = deviceBusy(device);
+    // These rows are made again on every change. Only the first button takes time.
+    if (deviceBusy(device)) actions.firstElementChild!.ariaBusy = 'true';
   };
+  item.append(name, detail, actions);
 
-  if (state === SAVED) {
-    // Serials from wireless debugging discovery have no address; adb reconnects those by itself.
-    if (/^[^:]+:\d+$/.test(serial)) {
-      button('Kết nối', () => onDevice(device, 'Đang kết nối…', 'Đã kết nối.',
-        () => invoke('connect_device', { address: serial }))).className = 'primary';
-    }
-    button('Quên', () => {
-      const saved = config.devices[serial];
-      delete config.devices[serial];
-      save();
-      devices = devices.filter((d) => d.serial !== serial);
-      render();
-      showForgetNotice(model, () => {
-        const restored = { ...saved, ...config.devices[serial] };
-        config.devices[serial] = restored;
-        save();
-        if (!devices.some((d) => d.serial === serial)) {
-          devices = [...devices, { serial, model: restored.model, wifi: restored.wifi, state: SAVED }];
-        }
-        render();
-      });
-    });
+  if (state !== SAVED) {
+    const label = document.createElement('span');
+    label.className = 'warn';
+    label.textContent = stateLabel(device);
+    detail.prepend(label, ' ');
+    if (wifi) button('Ngắt kết nối', () => void disconnect(device));
     return item;
   }
-
-  if (state === 'device') {
-    if (proxy?.address) button('Tắt proxy', () => void turnOffProxy(device));
-    button(all.some(({ serial }) => screens.has(serial)) ? 'Xem màn hình' : 'Mở màn hình', async () => {
-      const opened = await openDeviceScreen(device);
-      if (!opened) return;
-      current = opened;
-      showTab('screens');
-    }).className = 'primary';
-  } else if (wifi) button('Ngắt kết nối', () => void disconnect(device));
+  // Serials from wireless debugging discovery have no address; adb reconnects those by itself.
+  const addresses = all.map(({ serial }) => serial).filter((serial) => /^[^:]+:\d+$/.test(serial)).reverse();
+  if (addresses.length) button('Kết nối', () => void onDevice(device, 'Đang kết nối…', 'Đã kết nối.', async () => {
+    // The phone may have had several addresses. The last one is the most likely.
+    for (const [i, address] of addresses.entries()) {
+      try {
+        return await invoke('connect_device', { address });
+      } catch (error) {
+        if (i === addresses.length - 1) throw error;
+      }
+    }
+  }));
+  button('Quên', () => {
+    const forgotten = all.map(({ serial }) => [serial, config.devices[serial]] as const);
+    for (const [serial] of forgotten) delete config.devices[serial];
+    save();
+    listDevices();
+    showForgetNotice(model, () => {
+      for (const [serial, saved] of forgotten) config.devices[serial] = { ...saved, ...config.devices[serial] };
+      save();
+      listDevices();
+    });
+  });
   return item;
 }
 
@@ -595,9 +729,11 @@ let overviewFridaKey = '';
 function renderDevicePage() {
   if (activeTab !== 'device') return;
   const target = rememberedTarget();
-  const connection = $('#device-connection');
-  const label = target ? connectionLabel(target) : '';
-  if (label !== connection.textContent) connection.title = connection.textContent = label;
+  const mark = $('#device-mark');
+  if (target && mark.dataset.serial !== target.serial) {
+    mark.dataset.serial = target.serial;
+    mark.replaceChildren(markBadge(target.serial));
+  }
   const device = connectedTarget();
   screenToggle.disabled = !pinnedScreen() && Boolean(device && deviceBusy(device));
   if (!viewingOverview()) return;
@@ -633,19 +769,20 @@ function renderOverview(device: MergedDevice, screen: string | undefined) {
   const wireless = all.filter((d) => d.wifi);
   links.replaceChildren(...all.map((link) => {
     const row = document.createElement('p');
-    row.textContent = connectionLabel(link);
-    if (link.wifi) addButton(row, others.length ? `Ngắt Wi-Fi ${link.serial}` : 'Ngắt kết nối', () => void disconnect(link));
+    row.append(linkIcon(link), link.serial);
+    if (link.wifi) addButton(row, others.length ? `Ngắt Wi-Fi ${link.serial}` : 'Ngắt kết nối', () => disconnect(link));
     return row;
   }));
   const linkActions = document.createElement('div');
   linkActions.className = 'actions';
   links.append(linkActions);
-  if (!wireless.length) addButton(linkActions, 'Chuyển sang Wi-Fi', () => void onDevice(device, 'Đang bật adb qua Wi-Fi…',
+  if (!wireless.length) addButton(linkActions, 'Chuyển sang Wi-Fi', () => onDevice(device, 'Đang bật adb qua Wi-Fi…',
     'Đã kết nối qua Wi-Fi, có thể rút cáp.', () => invoke('enable_wifi', { serial })));
   // Disconnecting alone leaves the port open on the phone.
-  addButton(linkActions, 'Tắt adb Wi-Fi trên máy', () => {
+  addButton(linkActions, 'Tắt adb Wi-Fi trên máy', async () => {
     const cable = wifi ? ' Sau đó phải cắm cáp mới kết nối lại được.' : '';
-    if (!confirm(`Tắt adb qua mạng trên ${model}? Kết nối adb sẽ bị ngắt trong giây lát, kể cả màn hình, Frida và proxy qua cáp.${cable}`)) return;
+    if (!await ask(`Tắt adb Wi-Fi trên ${model}?`, 'Tắt adb Wi-Fi',
+      `Kết nối adb sẽ bị ngắt trong giây lát, kể cả màn hình, Frida và proxy qua cáp.${cable}`)) return;
     void onDevice(device, 'Đang tắt adb Wi-Fi…', 'Đã tắt adb qua mạng trên điện thoại.', async () => {
       await invoke('disable_wifi', { serial });
       await Promise.allSettled(wireless.map((d) => invoke('disconnect_device', { serial: d.serial })));
@@ -661,9 +798,9 @@ function renderOverview(device: MergedDevice, screen: string | undefined) {
   proxyPanel.replaceChildren(status, proxyActions);
   addButton(proxyActions, proxy?.address ? 'Bật lại proxy Burp' : 'Bật proxy Burp', () => {
     const address = config.proxy;
-    void onDevice(device, 'Đang bật proxy…', undefined, () => enableProxy(serial, address));
+    return onDevice(device, 'Đang bật proxy…', undefined, () => enableProxy(serial, address));
   });
-  if (proxy?.address) addButton(proxyActions, 'Tắt proxy', () => void turnOffProxy(device));
+  if (proxy?.address) addButton(proxyActions, 'Tắt proxy', () => turnOffProxy(device));
   addButton(proxyActions, 'Cài CA từ Burp', () => void installDeviceCa(device, config.proxy));
   addButton(proxyActions, 'Cài CA từ file…', () => {
     const address = config.proxy;
@@ -673,10 +810,7 @@ function renderOverview(device: MergedDevice, screen: string | undefined) {
   actions.replaceChildren();
   addButton(actions, 'Chụp màn hình', () => screenshot(device));
   if (screen) addButton(actions, 'Đóng màn hình', () => screens.get(screen)?.close());
-  addButton(actions, 'Khởi động lại', () => {
-    if (!confirm(`Khởi động lại ${model}? Màn hình, Frida và kết nối của máy sẽ bị ngắt.`)) return;
-    void onDevice(device, 'Đang khởi động lại điện thoại…', undefined, () => rebootDevice(serial));
-  });
+  addButton(actions, 'Khởi động lại', () => void askReboot(device, 'Màn hình, Frida và kết nối của máy sẽ bị ngắt.'));
 }
 
 async function loadOverviewFrida() {
@@ -716,7 +850,7 @@ async function loadOverviewFrida() {
     addButton(panel, 'Thử lại', () => void loadOverviewFrida());
   } else {
     renderQuickFrida(panel, result, (group, label, progress, action) => {
-      addButton(group, label, () => void actOnToolDevice(device, progress, action));
+      addButton(group, label, () => actOnToolDevice(device, progress, action));
     }, () => openTool(serial, 'frida'));
   }
   renderDevicePage();
@@ -737,8 +871,35 @@ async function readProxy(serial: string) {
   render();
 }
 
+async function readFridaCell(serial: string) {
+  const read = Symbol();
+  fridaReads.set(serial, read);
+  hostVersion ??= readFridaHostVersion();
+  const cell = await Promise.all([readFridaStatus(serial), hostVersion]).then(([{ running }, version]): Cell => {
+    if (!running.length) return { text: 'Frida chưa chạy' };
+    const other = version && running.find(({ name }) => !fridaMatches(name, version));
+    const { name } = other || running[0];
+    const server = /^frida-server-([\d.]+)(?:-|$)/.exec(name)?.[1] ?? 'khác bản';
+    return other ? { text: `Frida ${server}, máy tính ${version}`, tone: 'bad', title: `Không khớp: máy tính ${version}, thiết bị đang chạy ${name}` }
+      : { text: `Frida ${server}`, tone: 'on', title: `Đang chạy ${name}` };
+  }, (error): Cell => ({ text: 'Chưa rõ Frida', title: String(error) }));
+  if (fridaReads.get(serial) !== read) return;
+  fridas.set(serial, cell);
+  render();
+}
+
+/** Lists the connections last read, and what is remembered of the others. */
+function listDevices() {
+  const offline = Object.entries(config.devices)
+    .filter(([serial, saved]) => !online.some((d) => d.serial === serial
+      || (d.state === 'device' && d.id && d.id === saved.id && d.model === saved.model)))
+    .map(([serial, { model, wifi, id }]) => ({ serial, model, wifi, id, state: SAVED }));
+  devices = [...mergeConnections(online), ...mergeConnections(offline)];
+  render();
+}
+
 async function readDevices() {
-  const online = await invoke<Device[]>('list_devices');
+  online = await invoke<Device[]>('list_devices');
   for (const { serial, state, model, wifi, id } of online) {
     const saved = config.devices[serial];
     if (state === 'device' && (saved?.model !== model || saved.wifi !== wifi || (id && saved.id !== id))) {
@@ -746,20 +907,27 @@ async function readDevices() {
       save();
     }
   }
-  const offline = Object.entries(config.devices)
-    .filter(([serial, saved]) => !online.some((d) => d.serial === serial
-      || (d.state === 'device' && d.id && d.id === saved.id && d.model === saved.model)))
-    .map(([serial, { model, wifi }]) => ({ serial, model, wifi, state: SAVED }));
-  const merged = mergeConnections(online);
-  devices = [...merged, ...offline];
+  if (assignMarks(config.devices, online.filter((d) => d.state === 'device').map((d) => d.serial))) {
+    save();
+    updateMarks();
+  }
   connections = online.filter((d) => d.state === 'device');
-  const ready = merged.filter((d) => d.state === 'device');
+  listDevices();
+  const ready = devices.filter((d) => d.state === 'device');
   for (const serial of proxyReads.keys()) {
     if (ready.some((d) => d.serial === serial)) continue;
     proxyReads.delete(serial);
     proxies.delete(serial);
   }
-  for (const { serial } of ready) if (!proxyReads.has(serial)) void readProxy(serial);
+  for (const serial of fridaReads.keys()) {
+    if (ready.some((d) => d.serial === serial)) continue;
+    fridaReads.delete(serial);
+    fridas.delete(serial);
+  }
+  for (const { serial } of ready) {
+    if (!proxyReads.has(serial)) void readProxy(serial);
+    if (!fridaReads.has(serial)) void readFridaCell(serial);
+  }
   setToolDevices(ready, connections);
   project.setDevices(ready);
   setDrawerDevices(connections);
@@ -810,10 +978,12 @@ function onSubmit(selector: string, progress: string, done: string, command: str
     event.preventDefault();
     const submit = form.querySelector('button')!;
     submit.disabled = true;
-    if (await withNotice(progress, async () => {
+    const connecting = withNotice(progress, async () => {
       await invoke(command, Object.fromEntries(new FormData(form)));
       return done;
-    })) form.reset();
+    });
+    void wait(submit, connecting);
+    if (await connecting) form.reset();
     await refresh();
     submit.disabled = false;
   };
@@ -855,19 +1025,6 @@ proxyInput.onchange = () => {
   render();
 };
 
-const railToggle = $('#rail-toggle');
-function showRail() {
-  document.body.classList.toggle('no-rail', !config.rail);
-  railToggle.setAttribute('aria-expanded', String(config.rail));
-  railToggle.title = config.rail ? 'Ẩn thanh bên' : 'Hiện thanh bên';
-  railToggle.setAttribute('aria-label', railToggle.title);
-}
-showRail();
-railToggle.onclick = () => {
-  config.rail = !config.rail;
-  save();
-  showRail();
-};
 for (const tab of tabs) $(`[data-tab="${tab}"]`).onclick = () => showTab(tab);
 for (const tab of deviceTabs) $(`[data-device-tab="${tab}"]`).onclick = () => showTab('device', tab);
 screenToggle.onclick = () => {
@@ -885,16 +1042,120 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-go-devi
   button.onclick = () => showTab('devices');
 }
 document.addEventListener('click', (event) => closeMenus(event.target));
+
+/** What Alt and the number of a phone do on this page. */
+function goToDevice(mark: number) {
+  const device = devices.find(({ state, serial }) => state === 'device' && config.devices[serial]?.mark === mark);
+  if (!device) return;
+  closeMenus();
+  if (activeTab === 'screens') {
+    void showDeviceScreen(device).then(typeOn);
+  } else if (activeTab === 'frida' && isProjectSection()) {
+    // Typing in a box goes on, and typing on a phone moves to the other one.
+    const typing = document.activeElement instanceof HTMLCanvasElement;
+    project.focusOn(device.serial);
+    if (typing) typeOn(deviceSerials(device).find((serial) => screens.has(serial)));
+    // The box may belong to what is no longer shown.
+    if (!document.activeElement?.checkVisibility()) document.querySelector<HTMLElement>('#project-devices .current .project-device')?.focus();
+  } else if (activeTab === 'frida' || activeTab === 'log' || activeTab === 'adb') {
+    setToolTarget(device.serial);
+  } else {
+    openDevicePage(device.serial, activeTab === 'device' ? deviceTab : 'overview');
+  }
+}
+
+function deviceCommands(device: MergedDevice): Command[] {
+  const { serial, model } = device;
+  const command = (action: string, run: () => unknown, extra = true): Command =>
+    ({ group: 'Máy', name: model, action, detail: serial, device, extra, run });
+  const open = deviceSerials(device).some((item) => screens.has(item));
+  const address = config.proxy;
+  return [
+    command(open ? 'xem màn hình' : 'mở màn hình', () => showDeviceScreen(device).then(typeOn), false),
+    ...deviceTabs.map((tab) => command(`mở ${$(`[data-device-tab="${tab}"]`).textContent}`, () => openDevicePage(serial, tab))),
+    ...deviceBusy(device) ? [] : [
+      proxies.get(serial)?.address ? command('tắt proxy', () => turnOffProxy(device))
+        : command('bật proxy Burp', () => onDevice(device, 'Đang bật proxy…', undefined, () => enableProxy(serial, address))),
+      command('chụp màn hình', () => screenshot(device)),
+    ],
+  ];
+}
+
+function showPalette() {
+  const ready = devices.filter(({ state }) => state === 'device');
+  const target = connectedTarget()?.serial;
+  ready.sort((a, b) => Number(b.serial === target) - Number(a.serial === target));
+  const command = (name: string, run: () => unknown, shortcut?: string, extra = false): Command => ({ group: 'Lệnh', name, shortcut, extra, run });
+  const drawer = (kind: string) => () => {
+    closeDrawer();
+    $(`.rail [data-drawer="${kind}"]`).click();
+  };
+  openPalette([
+    ...ready.flatMap(deviceCommands),
+    ...viewingProject() ? [command('Chạy project', project.run, 'Ctrl+Enter')] : [],
+    ...ready.length < 2 ? [] : bulk.forAll.map(([action, run]) => command(`Mọi máy: ${action}`, () => {
+      // The result of each phone is listed there.
+      showTab('devices');
+      run();
+    })),
+    ...tabs.map((tab, i) => command(`Trang ${$(`#tab-${tab} h1`).textContent}`, () => showTab(tab), `Ctrl+${i + 1}`)),
+    ...Array.from(document.querySelectorAll<HTMLInputElement>('input[name="frida-section"]'), (radio) =>
+      command(`Trang Frida: ${radio.parentElement!.textContent}`, () => {
+        showTab('frida');
+        radio.click();
+      }, undefined, true)),
+    command('Kết nối Wi-Fi', drawer('connect')),
+    command('Hoạt động', drawer('activity')),
+  ], ready.map((device) => (show) => loadAppCommands(device, show)));
+}
+$('#open-palette').onclick = showPalette;
+
+function focusFilter() {
+  const output = $<HTMLInputElement>('#project-output-filter');
+  const shown = [$<HTMLInputElement>('#app-filter'), $<HTMLInputElement>('#project-app-filter'), output, $<HTMLInputElement>('#log-filter')]
+    .filter((input) => input.checkVisibility());
+  const active = document.activeElement;
+  const input = active !== output && active?.closest('#project-output-panel') ? output : shown.find((item) => item !== active) ?? shown[0];
+  input?.focus();
+  input?.select();
+  return Boolean(input);
+}
+
+// The only keys that the app keeps while the keyboard is on a phone.
 window.addEventListener('keydown', (event) => {
+  const { code, ctrlKey, altKey } = event;
+  if (ctrlKey === altKey || event.shiftKey || event.metaKey) return;
+  const mark = altKey ? /^Digit([1-9])$/.exec(code)?.[1] : undefined;
+  if (!mark && !(ctrlKey && code === 'KeyK')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.repeat) return;
+  const dialog = document.querySelector<HTMLDialogElement>('dialog[open]');
+  if (dialog) {
+    if (!mark && dialog.matches('.palette')) dialog.close();
+  } else if (mark) goToDevice(Number(mark));
+  else showPalette();
+}, true);
+window.addEventListener('keydown', (event) => {
+  if (document.querySelector('dialog[open]')) return;
   if (event.key === 'Escape' && !event.defaultPrevented && (closeMenus(undefined, true) || escapeDrawer())) {
     event.preventDefault();
     event.stopPropagation();
   }
 }, true);
 window.addEventListener('keydown', (event) => {
-  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || !/^[1-5]$/.test(event.key)) return;
-  event.preventDefault();
-  showTab(tabs[Number(event.key) - 1]);
+  // A phone has already taken what it gets.
+  if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+  const dialog = document.querySelector('dialog[open]');
+  if (/^[1-6]$/.test(event.key)) {
+    event.preventDefault();
+    if (!dialog) showTab(tabs[Number(event.key) - 1]);
+  } else if (event.key === 'Enter' && !dialog && viewingProject()) {
+    event.preventDefault();
+    if (!event.repeat) project.run();
+  } else if (event.code === 'KeyF' && !dialog && focusFilter()) {
+    event.preventDefault();
+  }
 });
 // A reload drops every screen and log, and Tauri sends the calls that were still waiting a second time.
 window.addEventListener('keydown', (event) => {
@@ -927,14 +1188,13 @@ grid.onpointerup = (event) => {
   const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.screen');
   if (!target || target === dragged) return;
   const isBefore = dragged.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING;
-  if (isBefore) target.after(dragged);
-  else target.before(dragged);
-  layout();
+  moveScreens(() => target[isBefore ? 'after' : 'before'](dragged));
 };
 
 listenForApks((serial) => connections.find((device) => device.serial === serial));
 const project = setupRunPage(openDeviceScreen, layout);
-const bulk = setupBulk({ withDeviceLock, isDeviceBusy: (serial) => busy.has(serial), enableProxy, disableProxy, installCa, rebootDevice });
+const bulk = setupBulk({ withDeviceLock, isDeviceBusy: (serial) => busy.has(serial), enableProxy, disableProxy, installCa, rebootDevice,
+  openScreen: openLockedScreen, showScreens: () => { if (activeTab === 'devices') showTab('screens'); } });
 fridaSectionChanges.addEventListener('change', () => {
   project.setActive(viewingProject(), activeTab === 'device');
   updateStage();
@@ -959,8 +1219,14 @@ toolBusyChanges.addEventListener('change', (event) => {
   bulk.update();
   const device = connectedTarget();
   const { detail: serial } = event as CustomEvent<string>;
+  if (activeTab === 'devices' && !isToolBusy(serial) && fridaReads.has(serial)) void readFridaCell(serial);
   if (viewingOverview() && device && deviceSerials(device).includes(serial) && !deviceSerials(device).some(isToolBusy)) void loadOverviewFrida();
 });
+selectFridaSection(config.fridaSection);
+openProjectScreen.onclick = () => {
+  const device = project.focusedDevice();
+  if (device) void openDeviceScreen(device).then(layout);
+};
 broadcastButton.onclick = () => {
   broadcast.enabled = !broadcast.enabled;
   layout();

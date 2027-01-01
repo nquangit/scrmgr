@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { deviceStateSerial, mergeConnections, retainDeviceSelection, type Device } from './devices.ts';
+import { assignMarks, deviceStateSerial, mergeConnections, retainDeviceSelection, swapMark, type Device } from './devices.ts';
 
 const device = (serial: string, id?: string, state = 'device'): Device =>
   ({ serial, id, state, model: 'Test Phone', wifi: serial.includes(':') });
@@ -8,6 +8,11 @@ const serials = (devices: Device[]) => mergeConnections(devices).map((d) => [d.s
 
 test('merges USB and Wi-Fi connections of one phone', () => {
   assert.deepEqual(serials([device('10.0.0.2:5555', 'a'), device('usb1', 'a'), device('usb2', 'b')]), ['usb1+10.0.0.2:5555', 'usb2']);
+});
+
+test('lists a remembered phone once', () => {
+  assert.deepEqual(serials([device('usb1', 'a', 'saved'), device('10.0.0.2:5555', 'a', 'saved'), device('10.0.0.3:5555', undefined, 'saved')]),
+    ['usb1+10.0.0.2:5555', '10.0.0.3:5555']);
 });
 
 test('keeps devices apart unless they are surely the same', () => {
@@ -54,4 +59,30 @@ test('keeps selected connections across a primary change and forgets missing dev
   const remaining = retainDeviceSelection(selected, [wifi, other]);
   assert.deepEqual(remaining, new Set([wifi.serial]));
   assert.deepEqual(retainDeviceSelection(remaining, [wifi, other, missing]), remaining);
+});
+
+test('numbers phones, the same over USB and Wi-Fi', () => {
+  const phone = (model: string, wifi = false, id?: string) => ({ model, wifi, id } as { model: string; wifi: boolean; id?: string; mark?: number });
+  const saved: Record<string, ReturnType<typeof phone>> = { old: phone('Old'), usb: phone('A', false, 'a'), net: phone('B', true) };
+  const marks = () => Object.fromEntries(Object.entries(saved).map(([serial, { mark }]) => [serial, mark]));
+  assert.equal(assignMarks(saved, ['usb', 'net']), true);
+  assert.deepEqual(marks(), { old: undefined, usb: 1, net: 2 });
+  assert.equal(assignMarks(saved, ['usb', 'net']), false);
+  // The same phone as `usb`, known once its id has been read.
+  saved.net2 = phone('A', true);
+  assignMarks(saved, ['net2']);
+  assert.equal(saved.net2.mark, 3);
+  saved.net2.id = 'a';
+  assignMarks(saved, ['net2']);
+  assert.equal(saved.net2.mark, 1);
+  // A forgotten phone gives its number back.
+  delete saved.net;
+  assignMarks(saved, ['old']);
+  assert.deepEqual(marks(), { old: 2, usb: 1, net2: 1 });
+  swapMark(saved, 'net2', 2);
+  assert.deepEqual(marks(), { old: 1, usb: 2, net2: 2 });
+  // Two cables with one id are two phones.
+  saved.usb2 = phone('A', false, 'a');
+  assignMarks(saved, ['usb', 'usb2']);
+  assert.notEqual(saved.usb2.mark, saved.usb.mark);
 });

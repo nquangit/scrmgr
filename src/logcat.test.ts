@@ -18,15 +18,24 @@ test('follows an app across restarts', () => {
   log.setProcesses([{ package: 'com.example.app', pids: [10] }]);
   log.push(line(1, 'I', 'ActivityManager: Start proc 20:com.example.app:push/u0a1 for service')
     + line(20, 'I', 'Tag: after') + line(1, 'I', 'ActivityManager: Start proc 10:com.other/u0a2 for activity') + line(10, 'I', 'Tag: reused'));
-  const shown = log.lines.filter((l) => matches(l, { level: 'V', package: 'com.example.app', text: '' }));
+  const shown = log.lines.filter((l) => matches(l, { level: 'V', package: 'com.example.app', exact: true, text: '' }));
   assert.deepEqual(shown.map((l) => l.text.split('Tag: ')[1]), ['before', 'after']);
+});
+
+test('finds apps by a part of their name, or one by its whole name', () => {
+  const log = new LogParser();
+  log.setProcesses([{ package: 'com.example.app', pids: [1] }, { package: 'com.example.app.beta', pids: [2] }, { package: 'org.other', pids: [3] }]);
+  log.push([1, 2, 3, 4].map((pid) => line(pid, 'I', 'Tag: text')).join(''));
+  const pids = (name: string, exact: boolean) => log.lines.filter((l) => matches(l, { level: 'V', package: name, exact, text: '' })).map((l) => l.pid);
+  assert.deepEqual(pids('Example', false), ['1', '2']);
+  assert.deepEqual(pids('com.example.app', true), ['1']);
 });
 
 test('filters by level and text, and keeps only the newest lines', () => {
   const log = new LogParser(3);
   log.push('--------- beginning of main\n' + ['V', 'D', 'W', 'F'].map((level) => line(5, level, `Tag: Value ${level}`)).join(''));
   assert.equal(log.lines.length, 3);
-  const count = (level: 'V' | 'W', text: string) => log.lines.filter((l) => matches(l, { level, package: '', text })).length;
+  const count = (level: 'V' | 'W', text: string) => log.lines.filter((l) => matches(l, { level, package: '', exact: false, text })).length;
   assert.equal(count('W', ''), 2);
   assert.equal(count('V', 'value f'), 1);
 });

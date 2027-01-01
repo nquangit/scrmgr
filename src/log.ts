@@ -7,6 +7,8 @@ const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>
 const output = $('#log-output');
 const status = $('#log-status');
 const toggle = $<HTMLButtonElement>('#log-toggle');
+const empty = $('#log-empty');
+const startButton = $('#log-start');
 const packageInput = $<HTMLInputElement>('#log-package');
 const packages = $('#log-packages');
 const level = $<HTMLSelectElement>('#log-level');
@@ -22,12 +24,17 @@ function logState() {
 }
 
 const states = new Map<string, { device: ToolDevice; state: ReturnType<typeof logState> }>();
-const empty = logState();
-let state = empty;
+const noDevice = logState();
+let state = noDevice;
 let waiting: LogLine[] = [];
 let frame = 0;
 
-const filter = () => ({ level: level.value as Level, package: packageInput.value.trim(), text: text.value.trim() });
+function filter() {
+  const name = packageInput.value.trim();
+  // A whole name must not also match the apps whose name only starts the same.
+  const exact = state.options.some((option) => option.value === name);
+  return { level: level.value as Level, package: name, exact, text: text.value.trim() };
+}
 
 function elements(lines: LogLine[]) {
   return lines.map((line) => {
@@ -47,6 +54,11 @@ function updateStatus(shown = output.childElementCount) {
   toggle.textContent = running ? 'Dừng' : 'Bắt đầu';
   toggle.classList.toggle('primary', !running);
   toggle.disabled = !running && !connectedTarget();
+  empty.hidden = Boolean(running) || log.lines.length > 0;
+  empty.querySelector('p')!.textContent = connectedTarget() ? `Chưa có log của ${device!.model}.`
+    : device ? `${device.model} đã ngắt kết nối.` : 'Chưa có thiết bị sẵn sàng.';
+  startButton.hidden = !connectedTarget();
+  empty.querySelector<HTMLElement>('[data-go-devices]')!.hidden = !startButton.hidden;
 }
 
 function render(resetScroll = false) {
@@ -164,6 +176,7 @@ toggle.onclick = () => {
   const target = connectedTarget();
   if (target) start(target);
 };
+startButton.onclick = () => toggle.click();
 packageInput.oninput = () => {
   state.package = packageInput.value;
   render(true);
@@ -189,7 +202,7 @@ $('#log-save').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
 };
 targetChanges.addEventListener('change', () => {
-  const next = stateForTarget(states, logState) ?? empty;
+  const next = stateForTarget(states, logState) ?? noDevice;
   if (next === state) {
     updateStatus();
     return;

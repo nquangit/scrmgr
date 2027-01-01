@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
+import { ask } from './ask.ts';
 import { deviceSerials, retainDeviceSelection, type MergedDevice } from './devices.ts';
+import { flash } from './motion.ts';
 import { addActivity, reportError, withNotice } from './notice.ts';
 import { config } from './store.ts';
 import { installMatchingFrida, invalidateAppNames, isToolBusy, readFridaHostVersion, withToolDeviceLock } from './tools.ts';
@@ -16,6 +18,9 @@ interface DeviceActions {
   disableProxy: (serial: string) => Promise<string>;
   installCa: (serial: string, address: string, file?: number[]) => Promise<CaResult>;
   rebootDevice: (serial: string) => Promise<string>;
+  openScreen: (serial: string) => Promise<string>;
+  /** Called once every screen is open. */
+  showScreens: () => void;
 }
 
 export function pickCaFile(onFile: (file: File) => void) {
@@ -36,9 +41,10 @@ export async function readCaFile(file: File) {
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
-export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disableProxy, installCa, rebootDevice }: DeviceActions) {
+export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disableProxy, installCa, rebootDevice, openScreen, showScreens }: DeviceActions) {
   const toolbar = $('#bulk');
   const group = toolbar.parentElement!;
+  const actions = $('#bulk-actions');
   const all = $<HTMLInputElement>('#bulk-all');
   const selection = $('#bulk-selection');
   const buttons = toolbar.querySelectorAll('button');
@@ -58,7 +64,9 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
     const devices = picked();
     all.checked = devices.length > 0 && devices.length === ready.length;
     all.indeterminate = devices.length > 0 && !all.checked;
-    selection.textContent = devices.length ? `Đã chọn ${devices.length} máy` : 'Tích máy để thao tác cùng lúc';
+    selection.textContent = devices.length ? `Đã chọn ${devices.length} máy` : 'Sẵn sàng';
+    toolbar.classList.toggle('selecting', devices.length > 0);
+    actions.hidden = !devices.length;
     const idle = devices.some((device) => !deviceSerials(device).some(isBusy));
     for (const button of buttons) button.disabled = !idle;
   }
@@ -69,17 +77,21 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
     update();
   };
 
-  $('#bulk-close').onclick = () => {
+  function closeResult() {
     current = undefined;
     result.hidden = true;
     list.replaceChildren();
     reboot.onclick = null;
     group.hidden = !ready.length;
-    if (!toolbar.hidden) all.focus();
+  }
+
+  $('#bulk-close').onclick = () => {
+    closeResult();
+    if (!all.hidden) all.focus();
   };
 
-  function snapshot(): Target[] {
-    return picked().map((device) => ({
+  function snapshot(devices = picked()): Target[] {
+    return devices.map((device) => ({
       device,
       name: ready.some((other) => other !== device && other.model === device.model)
         ? `${device.model} · ${device.serial}` : device.model,
@@ -92,6 +104,7 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
       ?? ready.find((item) => deviceSerials(item).some((serial) => serials.includes(serial)));
   }
 
+  /** Returns how many devices failed, unless a later action started meanwhile. */
   async function run(targets: Target[], heading: string, progress: string, lock: Lock, action: Action) {
     if (!targets.length) return;
     const round = current = Symbol();
@@ -116,7 +129,7 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
     result.hidden = group.hidden = false;
 
     await Promise.all(rows.map(async (row) => {
-      const { target: { device, name }, status } = row;
+      const { target: { device, name }, row: item, status } = row;
       const finish = addActivity(progress, 'doing', name);
       const serials = [...new Set([...deviceSerials(device), ...deviceSerials(currentConnection(device) ?? device)])];
       try {
@@ -128,6 +141,7 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
         if (!acquired) throw 'Bỏ qua vì thiết bị đang bận';
         done++;
         finish('done', status.textContent!);
+        flash(item);
       } catch (error) {
         const message = String(error);
         status.classList.add('error');
@@ -143,10 +157,10 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
       if (changed.length) {
         reboot.hidden = false;
         reboot.textContent = `Khởi động lại ${changed.length} máy để CA có hiệu lực`;
-        reboot.onclick = () => {
+        reboot.onclick = async () => {
+          const names = changed.map(({ target }) => `• ${target.name}`).join('\n');
+          if (!await ask(`Khởi động lại ${changed.length} máy?`, 'Khởi động lại', `${names}\nMàn hình và Frida của các máy này sẽ bị ngắt.`)) return;
           const targets = changed.map(({ target }) => ({ ...target, device: currentConnection(target.device) ?? target.device }));
-          const names = targets.map(({ name }) => `• ${name}`).join('\n');
-          if (!confirm(`Khởi động lại các máy sau để CA có hiệu lực?\n${names}\nMàn hình và Frida sẽ bị ngắt.`)) return;
           void run(targets, 'Khởi động lại', 'Đang khởi động lại điện thoại…', withDeviceLock, rebootDevice);
         };
       }
@@ -156,14 +170,22 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
       if (errors) reportError(message);
       else void withNotice('', async () => message);
     }
+    // A later action has taken over the page.
+    return current === round ? errors : undefined;
   }
 
-  $('#bulk-enable').onclick = () => {
-    const address = config.proxy;
-    void run(snapshot(), 'Bật proxy Burp', 'Đang bật proxy…', withDeviceLock, (serial) => enableProxy(serial, address));
+  const openScreens = async (targets = snapshot()) => {
+    // What failed stays on the page, with the reason.
+    if (await run(targets, 'Mở màn hình', 'Đang mở màn hình…', withDeviceLock, openScreen) !== 0) return;
+    closeResult();
+    showScreens();
   };
-  $('#bulk-disable').onclick = () => {
-    void run(snapshot(), 'Tắt proxy', 'Đang tắt proxy…', withDeviceLock, disableProxy);
+  const enable = (targets = snapshot()) => {
+    const address = config.proxy;
+    void run(targets, 'Bật proxy Burp', 'Đang bật proxy…', withDeviceLock, (serial) => enableProxy(serial, address));
+  };
+  const disable = (targets = snapshot()) => {
+    void run(targets, 'Tắt proxy', 'Đang tắt proxy…', withDeviceLock, disableProxy);
   };
   $('#bulk-burp-ca').onclick = () => {
     const address = config.proxy;
@@ -190,29 +212,39 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
       reportError(String(error));
     }
   };
-  $('#bulk-frida').onclick = () => {
+  const startFrida = (targets = snapshot()) => {
     let host: ReturnType<typeof readFridaHostVersion> | undefined;
-    void run(snapshot(), 'Cài và chạy frida-server', 'Đang kiểm tra phiên bản Frida…', withToolDeviceLock, async (serial, update) => {
+    void run(targets, 'Cài và chạy frida-server', 'Đang kiểm tra phiên bản Frida…', withToolDeviceLock, async (serial, update) => {
       const version = await (host ??= readFridaHostVersion());
       if (!version) throw 'Không tìm thấy lệnh Frida trên máy tính.';
       update(`Đang cài và chạy frida-server ${version}…`);
       return installMatchingFrida(serial, version, update);
     });
   };
+  $('#bulk-open').onclick = () => void openScreens();
+  $('#bulk-enable').onclick = () => enable();
+  $('#bulk-disable').onclick = () => disable();
+  $('#bulk-frida').onclick = () => startFrida();
 
   return {
     get ready() { return ready; },
+    /** Actions on every ready device, whatever is selected. */
+    forAll: [
+      ['mở màn hình', () => openScreens(snapshot(ready))],
+      ['bật proxy Burp', () => enable(snapshot(ready))],
+      ['tắt proxy', () => disable(snapshot(ready))],
+      ['cài và chạy frida-server', () => startFrida(snapshot(ready))],
+    ] as [action: string, run: () => unknown][],
     setDevices(devices: MergedDevice[]) {
       ready = devices;
       selected = retainDeviceSelection(selected, ready);
-      toolbar.hidden = ready.length < 2;
+      all.hidden = ready.length < 2;
       group.hidden = !ready.length && result.hidden;
       update();
     },
-    checkbox(device: MergedDevice) {
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.className = 'bulk-select';
+    /** Makes `box` select `device`. */
+    bindCheckbox(box: HTMLInputElement, device: MergedDevice) {
+      box.hidden = ready.length < 2;
       box.dataset.serial = device.serial;
       box.setAttribute('aria-label', `Chọn ${device.model}`);
       box.checked = selected.has(device.serial);
@@ -223,7 +255,6 @@ export function setupBulk({ withDeviceLock, isDeviceBusy, enableProxy, disablePr
         }
         update();
       };
-      return box;
     },
     update,
   };

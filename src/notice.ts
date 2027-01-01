@@ -1,3 +1,6 @@
+import { icon } from './icon.ts';
+import { animate } from './motion.ts';
+
 const stack = document.querySelector<HTMLElement>('#notices')!;
 const history = document.querySelector<HTMLElement>('#activity-list')!;
 const empty = document.querySelector<HTMLElement>('#activity-empty')!;
@@ -45,18 +48,27 @@ function makeNotice() {
   const text = document.createElement('span');
   text.className = 'notice-message';
   card.append(text);
+  let leaving: Animation | undefined;
+  function remove() {
+    card.inert = true;
+    leaving = animate(card, { opacity: 0, translate: '0 -8px' }, 120, 'cubic-bezier(.4, 0, 1, 1)');
+    if (leaving) leaving.onfinish = () => card.remove();
+    else card.remove();
+  }
 
   return {
-    card,
-    remove: () => card.remove(),
+    card, remove,
     addClose() {
       const close = document.createElement('button');
-      close.textContent = '✕';
+      close.className = 'icon';
+      close.append(icon('close'));
       close.setAttribute('aria-label', 'Đóng thông báo');
-      close.onclick = () => card.remove();
+      close.onclick = remove;
       card.append(close);
     },
     show(message: string, error = false) {
+      leaving?.cancel();
+      card.inert = false;
       text.textContent = message;
       if (error) {
         card.classList.add('error');

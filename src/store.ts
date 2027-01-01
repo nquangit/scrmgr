@@ -6,6 +6,8 @@ export interface SavedDevice {
   quality?: string;
   /** See `Device.id`. */
   id?: string;
+  /** The number the phone is shown with. */
+  mark?: number;
 }
 
 interface Config {
@@ -20,12 +22,17 @@ interface Config {
   outputSize: number;
   /** Its width, in the same way, when it is beside the screens. */
   outputWidth: number;
-  outputBeside: boolean;
+  /** Below the screens even if the window is wide enough to put it beside them. */
+  outputBelow: boolean;
   /** Show the screens on the project page. */
   projectScreens: boolean;
-  /** Show the buttons on the left. */
-  rail: boolean;
-  projectSettings: Record<string, { script?: string; package?: string; device?: Record<string, boolean> }>;
+  /** Show the choices of a project, not only its run button. */
+  projectControls: boolean;
+  projectSettings: Record<string, { script?: string; package?: string; attach?: boolean; device?: Record<string, boolean> }>;
+  /** Serials of the phones last picked on the project page. */
+  projectDevices: string[];
+  /** The part of the Frida tab last picked. */
+  fridaSection: string;
   /** Keep phones from locking while their screen is open here. */
   keepAwake: boolean;
   /** Copy the phone's clipboard to this computer. */
@@ -42,10 +49,12 @@ export const config: Config = {
   runIn: 'app',
   outputSize: 45,
   outputWidth: 50,
-  outputBeside: false,
+  outputBelow: false,
   projectScreens: true,
-  rail: true,
+  projectControls: true,
   projectSettings: {},
+  projectDevices: [],
+  fridaSection: 'server',
   keepAwake: false,
   clipboard: true,
   devices: {},

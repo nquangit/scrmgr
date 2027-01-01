@@ -1,4 +1,5 @@
 import { runAdb } from './adb.ts';
+import { inputHistory, recallLine, rememberLine } from './history.ts';
 import { outputText, outputView } from './output.ts';
 import { rememberedTarget, stateForTarget, targetChanges, type ToolDevice } from './tools.ts';
 
@@ -11,9 +12,9 @@ const stop = form.querySelector<HTMLButtonElement>('#adb-stop')!;
 
 function consoleState() {
   return {
-    ...outputText(),
+    ...outputText(), ...inputHistory(),
     command: undefined as ReturnType<typeof runAdb> | undefined, stopping: false,
-    history: [] as string[], position: 0, draft: '', input: '',
+    input: '',
   };
 }
 
@@ -27,18 +28,7 @@ export const restoreAdbScroll = view.restoreScroll;
 
 panel.querySelector<HTMLButtonElement>('#adb-clear')!.onclick = view.clear;
 
-input.onkeydown = (event) => {
-  const { history, position } = state;
-  if (event.key === 'ArrowUp' && position > 0) {
-    if (position === history.length) state.draft = input.value;
-    input.value = history[--state.position];
-  } else if (event.key === 'ArrowDown' && position < history.length) {
-    input.value = history[++state.position] ?? state.draft;
-  } else {
-    return;
-  }
-  event.preventDefault();
-};
+input.onkeydown = (event) => recallLine(state, input, event);
 
 function updateControls() {
   run.hidden = Boolean(state.command);
@@ -66,11 +56,9 @@ form.onsubmit = async (event) => {
   const selected = state;
   const line = input.value.trim();
   if (selected.command || !line) return;
-  const { history } = selected;
   const device = rememberedTarget();
-  if (history.at(-1) !== line) history.push(line);
-  selected.position = history.length;
-  input.value = selected.draft = '';
+  rememberLine(selected, line);
+  input.value = '';
   appendLine(selected, `${device?.model ?? 'Máy tính'}$ adb ${line.replace(/^adb(?:\.exe)?(?=\s|$)\s*/i, '')}`.trimEnd());
   const command = selected.command = runAdb(device?.serial, line, (value) => append(selected, value));
   updateControls();
