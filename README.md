@@ -50,9 +50,9 @@ Audio forwarding and screen recording are not supported.
 2. Plug in the cable and accept the debugging prompt on the phone.
 3. Click **Mở màn hình** (Open screen). Repeat for each device.
 
-To go wireless, click **Chuyển sang Wi-Fi** (Switch to Wi-Fi) and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
+To go wireless, open the device's **⋯** menu, click **Chuyển sang Wi-Fi** (Switch to Wi-Fi) and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
 
-For the app list and Frida, click **Công cụ** (Tools) on a device.
+For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a device, or use the tabs on the left.
 
 ## Mouse and keyboard
 
@@ -96,6 +96,10 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 - Công cụ pentest Android: danh sách app/package kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
 
 **Cách dùng:** tải [bộ cài](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Setup.exe) hoặc [bản portable](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Portable.zip), bật **Gỡ lỗi USB** trên điện thoại, cắm cáp, chấp nhận yêu cầu gỡ lỗi rồi bấm **Mở màn hình**.
+
+## License
+
+[Apache License 2.0](LICENSE).
 
 ## Credits
 

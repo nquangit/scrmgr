@@ -19,6 +19,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "license": "Apache-2.0",
     "homepage": "https://github.com/nquangit/scrmgr",
     "shortDescription": "Mirror and control multiple Android devices in one window, with app and frida-server tools",
     "icon": ["icons/icon.ico", "icons/icon.png"],

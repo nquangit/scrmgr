@@ -5,6 +5,7 @@
   "description": "Mirror and control multiple Android devices in one window, with app and frida-server tools",
   "homepage": "https://github.com/nquangit/scrmgr#readme",
   "repository": { "type": "git", "url": "git+https://github.com/nquangit/scrmgr.git" },
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "prepare-resources": "node scripts/prepare-resources.mjs",
