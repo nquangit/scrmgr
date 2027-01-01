@@ -1,4 +1,5 @@
 import { runAdb } from './adb.ts';
+import { outputText, outputView } from './output.ts';
 import { rememberedTarget, stateForTarget, targetChanges, type ToolDevice } from './tools.ts';
 
 const panel = document.querySelector<HTMLElement>('#tab-adb')!;
@@ -7,11 +8,10 @@ const form = panel.querySelector('form')!;
 const input = form.querySelector('input')!;
 const run = form.querySelector<HTMLButtonElement>('#adb-run')!;
 const stop = form.querySelector<HTMLButtonElement>('#adb-stop')!;
-const limit = 200_000;
 
 function consoleState() {
   return {
-    text: document.createTextNode(''), pending: '', frame: 0, follow: true, scrollTop: 0,
+    ...outputText(),
     command: undefined as ReturnType<typeof runAdb> | undefined, stopping: false,
     history: [] as string[], position: 0, draft: '', input: '',
   };
@@ -21,44 +21,11 @@ type ConsoleState = ReturnType<typeof consoleState>;
 const states = new Map<string, { device: ToolDevice; state: ConsoleState }>();
 const host = consoleState();
 let state = host;
-output.append(state.text);
+const view = outputView(output, state);
+const { append, appendLine } = view;
+export const restoreAdbScroll = view.restoreScroll;
 
-function saveScroll() {
-  if (!output.clientHeight) return;
-  state.scrollTop = output.scrollTop;
-  state.follow = output.scrollHeight - output.clientHeight - state.scrollTop <= 2;
-}
-
-output.onscroll = saveScroll;
-
-export function restoreAdbScroll() {
-  if (output.clientHeight) output.scrollTop = state.follow ? output.scrollHeight : state.scrollTop;
-}
-
-function append(selected: ConsoleState, value: string) {
-  selected.pending = (selected.pending + value).slice(-limit);
-  if (selected.frame) return;
-  selected.frame = requestAnimationFrame(() => {
-    selected.frame = 0;
-    if (selected === state) saveScroll();
-    const { text, pending } = selected;
-    text.deleteData(0, Math.max(0, text.length + pending.length - limit));
-    text.appendData(pending);
-    selected.pending = '';
-    if (selected === state) restoreAdbScroll();
-  });
-}
-
-function appendLine(selected: ConsoleState, line: string) {
-  const tail = selected.pending || selected.text.data;
-  append(selected, (tail && !tail.endsWith('\n') ? '\n' : '') + line + '\n');
-}
-
-panel.querySelector<HTMLButtonElement>('#adb-clear')!.onclick = () => {
-  state.pending = state.text.data = '';
-  state.follow = true;
-  state.scrollTop = 0;
-};
+panel.querySelector<HTMLButtonElement>('#adb-clear')!.onclick = view.clear;
 
 input.onkeydown = (event) => {
   const { history, position } = state;
@@ -127,11 +94,9 @@ form.onsubmit = async (event) => {
 targetChanges.addEventListener('change', () => {
   const next = stateForTarget(states, consoleState) ?? host;
   if (next === state) return;
-  saveScroll();
   state.input = input.value;
   state = next;
   input.value = state.input;
-  output.replaceChildren(state.text);
   updateControls();
-  restoreAdbScroll();
+  view.show(state);
 });

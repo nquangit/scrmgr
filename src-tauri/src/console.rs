@@ -1,10 +1,10 @@
-//! Runs adb commands and streams their output, for the command tab and the log.
+//! Runs adb commands and Frida projects, and streams their output.
 
 use std::{
     collections::HashMap,
-    io::{Read, pipe},
-    process::{Child, Command},
-    sync::Mutex,
+    io::{self, Read, Write, pipe},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Mutex},
     thread::sleep,
     time::Duration,
 };
@@ -18,7 +18,33 @@ use crate::adb::Adb;
 
 struct Running {
     child: Child,
+    stdin: Option<Arc<Mutex<ChildStdin>>>,
+    /// Also stop the processes that the child started.
+    tree: bool,
     stopped: bool,
+}
+
+impl Running {
+    fn kill(&mut self) -> io::Result<()> {
+        // npm starts the real program several processes down, and Windows would leave those running.
+        if cfg!(windows) && self.tree {
+            let mut taskkill = Command::new("taskkill");
+            taskkill
+                .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(
+                &mut taskkill,
+                crate::adb::CREATE_NO_WINDOW,
+            );
+            if taskkill.status().is_ok_and(|status| status.success()) {
+                return Ok(());
+            }
+        }
+        self.child.kill()
+    }
 }
 
 /// Running commands by the id of their output channel.
@@ -117,7 +143,7 @@ pub fn run_adb(
     line: String,
     output: Channel<InvokeResponseBody>,
 ) -> Result<Option<i32>, String> {
-    let result = (|| {
+    let command = (|| {
         let args = adb_args(&line, serial)?;
         let downloads = app
             .path()
@@ -127,22 +153,35 @@ pub fn run_adb(
         // The user supplies the whole adb command, including any device shell arguments.
         let mut command = adb.command(&args);
         command.current_dir(downloads);
-        console.run(command, &output)
+        Ok(command)
     })();
-    let _ = output.send(InvokeResponseBody::Raw(Vec::new()));
-    result
+    console.stream(command, false, &output)
 }
 
 impl Console {
+    /// Sends the id to stop the command with, then its output, then one empty message.
+    /// Returns the exit code once it has ended, or `None` if it was stopped.
+    pub fn stream(
+        &self,
+        command: Result<Command, String>,
+        tree: bool,
+        output: &Channel<InvokeResponseBody>,
+    ) -> Result<Option<i32>, String> {
+        let result = command.and_then(|command| self.run(command, tree, output));
+        let _ = output.send(InvokeResponseBody::Raw(Vec::new()));
+        result
+    }
+
     fn run(
         &self,
         mut command: Command,
+        tree: bool,
         output: &Channel<InvokeResponseBody>,
     ) -> Result<Option<i32>, String> {
-        let (mut reader, writer) = pipe().map_err(|e| format!("Không mở được đầu ra adb: {e}"))?;
+        let (mut reader, writer) = pipe().map_err(|e| format!("Không mở được đầu ra của lệnh: {e}"))?;
         let stderr = writer
             .try_clone()
-            .map_err(|e| format!("Không mở được đầu ra adb: {e}"))?;
+            .map_err(|e| format!("Không mở được đầu ra của lệnh: {e}"))?;
         {
             let mut running = self.0.lock().unwrap();
             // Tauri sends a waiting call again when the page reloads, with the same channel.
@@ -150,14 +189,16 @@ impl Console {
                 return Err("Lệnh này đang chạy".into());
             }
             command.stdout(writer).stderr(stderr);
-            let child = command
+            let mut child = command
                 .spawn()
-                .map_err(|e| format!("Không chạy được adb: {e}"))?;
+                .map_err(|e| format!("Không chạy được lệnh: {e}"))?;
             drop(command);
             running.insert(
                 output.id(),
                 Running {
+                    stdin: child.stdin.take().map(|stdin| Arc::new(Mutex::new(stdin))),
                     child,
+                    tree,
                     stopped: false,
                 },
             );
@@ -172,7 +213,7 @@ impl Console {
             loop {
                 let count = match reader.read(&mut bytes) {
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    result => result.map_err(|e| format!("Không đọc được đầu ra adb: {e}"))?,
+                    result => result.map_err(|e| format!("Không đọc được đầu ra của lệnh: {e}"))?,
                 };
                 if count == 0 {
                     return Ok(());
@@ -185,7 +226,7 @@ impl Console {
         if let Err(error) = streamed {
             let mut running = self.0.lock().unwrap();
             let mut process = running.remove(&output.id()).unwrap();
-            let killed = process.stopped || process.child.kill().is_ok();
+            let killed = process.stopped || process.kill().is_ok();
             drop(running);
             if killed {
                 let _ = process.child.wait();
@@ -204,11 +245,11 @@ impl Console {
                     }
                     Err(e) => {
                         running.remove(&output.id());
-                        return Err(format!("Không đọc được mã thoát adb: {e}"));
+                        return Err(format!("Không đọc được mã thoát của lệnh: {e}"));
                     }
                 }
             }
-            // The pipe can close early, so wait without blocking stop_adb on Child::wait.
+            // The pipe can close early, so wait without blocking stop_command on Child::wait.
             sleep(Duration::from_millis(20));
         }
     }
@@ -216,7 +257,7 @@ impl Console {
     /// Windows keeps child processes alive after the app exits, and logcat never ends by itself.
     pub fn stop_all(&self) {
         for process in self.0.lock().unwrap().values_mut() {
-            process.stopped = process.child.kill().is_ok();
+            process.stopped = process.kill().is_ok();
         }
     }
 
@@ -226,22 +267,34 @@ impl Console {
             && process
                 .child
                 .try_wait()
-                .map_err(|e| format!("Không đọc được mã thoát adb: {e}"))?
+                .map_err(|e| format!("Không đọc được mã thoát của lệnh: {e}"))?
                 .is_none()
         {
             process
-                .child
                 .kill()
-                .map_err(|e| format!("Không dừng được adb: {e}"))?;
+                .map_err(|e| format!("Không dừng được lệnh: {e}"))?;
             process.stopped = true;
         }
         Ok(())
     }
+
+    fn input(&self, id: u32, text: &str) -> Result<(), String> {
+        let stdin = self.0.lock().unwrap().get(&id).and_then(|process| process.stdin.clone());
+        let stdin = stdin.ok_or("Lệnh đã kết thúc")?;
+        // Not under the lock above: this waits while the program does not read its input.
+        let written = stdin.lock().unwrap().write_all(text.as_bytes());
+        written.map_err(|e| format!("Không gửi được vào lệnh: {e}"))
+    }
 }
 
-#[tauri::command]
-pub fn stop_adb(console: State<Console>, id: u32) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn stop_command(console: State<Console>, id: u32) -> Result<(), String> {
     console.stop(id)
+}
+
+#[tauri::command(async)]
+pub fn send_input(console: State<Console>, id: u32, text: String) -> Result<(), String> {
+    console.input(id, &text)
 }
 
 #[cfg(test)]
@@ -279,7 +332,7 @@ mod tests {
             if let InvokeResponseBody::Json(id) = message {
                 let id: u32 = id.parse().unwrap();
                 let replay = repeated.lock().unwrap().take().unwrap();
-                assert!(running.run(launch("exit"), &replay).is_err());
+                assert!(running.run(launch("exit"), false, &replay).is_err());
                 running.stop(id.wrapping_add(1)).unwrap();
                 assert!(!running.0.lock().unwrap()[&id].stopped);
                 running.stop(id).unwrap();
@@ -287,7 +340,7 @@ mod tests {
             Ok(())
         });
         *replay.lock().unwrap() = Some(stop.clone());
-        assert_eq!(console.run(launch("wait"), &stop).unwrap(), None);
+        assert_eq!(console.run(launch("wait"), false, &stop).unwrap(), None);
 
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let received = bytes.clone();
@@ -297,10 +350,43 @@ mod tests {
             }
             Ok(())
         });
-        assert_eq!(console.run(launch("exit"), &collect).unwrap(), Some(7));
+        assert_eq!(console.run(launch("exit"), false, &collect).unwrap(), Some(7));
         let output = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         assert!(output.contains("console stdout sample"));
         assert!(output.contains("console stderr sample"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn passes_input_on_and_stops_the_whole_tree() {
+        let console = Arc::new(Console::default());
+        let running = console.clone();
+        let id = Mutex::new(0);
+        let output = Mutex::new(String::new());
+        let channel = Channel::new(move |message| {
+            match message {
+                InvokeResponseBody::Json(json) => {
+                    *id.lock().unwrap() = json.parse().unwrap();
+                    running.input(*id.lock().unwrap(), "example\r\n").unwrap();
+                }
+                InvokeResponseBody::Raw(chunk) => {
+                    let mut output = output.lock().unwrap();
+                    output.push_str(&String::from_utf8_lossy(&chunk));
+                    if output.contains("got example") {
+                        running.stop(*id.lock().unwrap()).unwrap();
+                    }
+                }
+            }
+            Ok(())
+        });
+        // The inner cmd answers, then keeps the output open until it is stopped too.
+        let mut command = Command::new("cmd");
+        command
+            .args(["/v:on", "/c", "cmd", "/v:on", "/c", "set /p x=& echo got !x!& ping -n 30 127.0.0.1 >nul"])
+            .stdin(Stdio::piped());
+        let started = std::time::Instant::now();
+        assert_eq!(console.run(command, true, &channel).unwrap(), None);
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]

@@ -14,6 +14,8 @@ interface Config {
   proxy: string;
   /** Folders of Frida projects, the last used first. */
   projects: string[];
+  /** Runs projects in the app, in a terminal (`cmd`, `powershell`, `pwsh`), or only copies the command (`copy`). */
+  runIn: string;
   projectSettings: Record<string, { script?: string; package?: string; device?: Record<string, boolean> }>;
   /** Keep phones from locking while their screen is open here. */
   keepAwake: boolean;
@@ -28,6 +30,7 @@ export const config: Config = {
   layout: 'auto',
   proxy: '127.0.0.1:8080',
   projects: [],
+  runIn: 'app',
   projectSettings: {},
   keepAwake: false,
   clipboard: true,

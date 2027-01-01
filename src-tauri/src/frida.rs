@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     adb::Adb,
@@ -207,20 +207,86 @@ fn check_script(script: &str) -> Result<(), String> {
     is_script(script).then_some(()).ok_or_else(|| format!("Tên script không hợp lệ: {script}"))
 }
 
-/// Opens the project's npm script in a terminal, with the Frida target as arguments.
-/// Attaches to the running app, or restarts it when `attach` is false.
-pub fn run_project(adb: &Adb, serial: &str, package: &str, attach: bool, project: &str, script: &str) -> Result<(), String> {
-    check_target(serial, package)?;
-    check_script(script)?;
-    let project = project_dir(project)?;
-    let pid = if attach { Some(main_pid(adb, serial, package)?.to_string()) } else { None };
-    let target = pid.as_deref().map_or(["-f", package], |pid| ["-p", pid]);
-    open_terminal(project, &["npm", "run", script, "--", "-D", serial, target[0], target[1]])
+#[derive(Deserialize)]
+pub struct Target {
+    serial: String,
+    package: String,
+    /// Attaches to the running app instead of restarting it.
+    attach: bool,
 }
 
-pub fn run_script(project: &str, script: &str) -> Result<(), String> {
-    check_script(script)?;
-    open_terminal(project_dir(project)?, &["npm", "run", script])
+/// An npm script of a project, with the Frida target as arguments if it has one.
+#[derive(Deserialize)]
+pub struct Run {
+    project: String,
+    script: String,
+    target: Option<Target>,
+}
+
+impl Run {
+    /// The project's folder, and arguments for npm that are safe for cmd and PowerShell to interpret.
+    fn npm_args(&self, adb: &Adb) -> Result<(&Path, Vec<String>), String> {
+        if let Some(target) = &self.target {
+            check_target(&target.serial, &target.package)?;
+        }
+        check_script(&self.script)?;
+        let project = project_dir(&self.project)?;
+        let mut args = vec!["run".into(), self.script.clone()];
+        if let Some(Target { serial, package, attach }) = &self.target {
+            args.extend(["--".into(), "-D".into(), serial.clone()]);
+            args.extend(if *attach {
+                ["-p".into(), main_pid(adb, serial, package)?.to_string()]
+            } else {
+                ["-f".into(), package.clone()]
+            });
+        }
+        Ok((project, args))
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Terminal {
+    Cmd,
+    Powershell,
+    Pwsh,
+}
+
+// PowerShell would pick npm.ps1 for `npm`, which scripts may not be allowed to run and which can drop `--`.
+const NPM: &str = "npm.cmd";
+
+pub fn open_project(adb: &Adb, run: &Run, terminal: Terminal) -> Result<(), String> {
+    let (project, args) = run.npm_args(adb)?;
+    let command: Vec<_> = [NPM].into_iter().chain(args.iter().map(String::as_str)).collect();
+    open_terminal(terminal, project, &command)
+}
+
+/// One line that works in cmd, PowerShell and Git Bash, from any folder.
+pub fn project_command(adb: &Adb, run: &Run) -> Result<String, String> {
+    let (project, args) = run.npm_args(adb)?;
+    let project = project.to_string_lossy().replace('\\', "/");
+    // Some shell would interpret these between quotes. PowerShell also ends the text at curly quotes.
+    if project.contains(['%', '$', '`', '"', '“', '”', '„']) {
+        return Err(format!("Không tạo được lệnh an toàn vì đường dẫn có ký tự đặc biệt: {project}"));
+    }
+    Ok(format!("{NPM} --prefix \"{project}\" {}", args.join(" ")))
+}
+
+/// Runs without a window. The caller reads its output and may write to its input.
+pub fn project_process(adb: &Adb, run: &Run) -> Result<Command, String> {
+    let (project, args) = run.npm_args(adb)?;
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/c", NPM])
+        .args(args)
+        // Not on the command line, where cmd would interpret characters such as &.
+        .current_dir(project)
+        // Frida reads commands from a pipe when it has no terminal, and stops at its end.
+        .stdin(Stdio::piped())
+        // Python would hold its output back and use the Windows code page.
+        .envs([("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8"), ("NO_COLOR", "1")]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, crate::adb::CREATE_NO_WINDOW);
+    Ok(cmd)
 }
 
 /// Restarts the app with one of the scripts built from `agents`, in a terminal.
@@ -229,7 +295,7 @@ pub fn run_bypass(adb: &Adb, serial: &str, package: &str, script: &str) -> Resul
     if !["bypass-ssl", "bypass-root", "bypass-ssl-root"].contains(&script) {
         return Err(format!("Không có script {script}"));
     }
-    open_terminal(&adb.dir, &["frida", "-D", serial, "-f", package, "-l", &format!("frida-{script}.js")])
+    open_terminal(Terminal::Cmd, &adb.dir, &["frida", "-D", serial, "-f", package, "-l", &format!("frida-{script}.js")])
 }
 
 /// Makes the phone receive a fake SMS. It reports no delivery, only that the phone app took the message.
@@ -262,14 +328,28 @@ fn check_target(serial: &str, package: &str) -> Result<(), String> {
     safe.then_some(()).ok_or_else(|| format!("Không chạy được với thiết bị có serial {serial}"))
 }
 
-/// `command` must be safe for cmd to interpret.
-fn open_terminal(dir: &Path, command: &[&str]) -> Result<(), String> {
+/// `command` must be safe for cmd, and for the chosen terminal, to interpret.
+fn open_terminal(terminal: Terminal, dir: &Path, command: &[&str]) -> Result<(), String> {
+    // These keep the window open, so that an error can be read.
+    let shell: &[&str] = match terminal {
+        Terminal::Cmd => &["cmd", "/k"],
+        Terminal::Powershell => &["powershell", "-NoExit", "-Command"],
+        Terminal::Pwsh => &["pwsh", "-NoExit", "-Command"],
+    };
+    // `start` would show its own error window.
+    let mut find = Command::new("where");
+    find.arg(shell[0]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut find, crate::adb::CREATE_NO_WINDOW);
+    if !find.status().is_ok_and(|status| status.success()) {
+        return Err(format!("Không tìm thấy {} trên máy tính", shell[0]));
+    }
     // Tauri's resource folder may have this prefix, which cmd does not accept as its folder.
     let dir = dir.to_str().map_or(dir, |path| Path::new(path.strip_prefix(r"\\?\").unwrap_or(path)));
     let mut cmd = Command::new("cmd");
     // `start` gives the window its own keyboard and screen, whatever this app's output is.
-    // /k keeps the window open, so that an error can be read.
-    cmd.args(["/c", "start", "cmd", "/k"])
+    cmd.args(["/c", "start"])
+        .args(shell)
         .args(command)
         // Not on the command line, where cmd would interpret characters such as &.
         .current_dir(dir)
@@ -399,17 +479,41 @@ mod tests {
     #[test]
     fn refuses_what_cmd_would_interpret() {
         let adb = Adb { dir: PathBuf::new(), ids: Default::default() };
+        let run = |serial: &str, package: &str, script: &str| {
+            let target = Target { serial: serial.into(), package: package.into(), attach: false };
+            Run { project: "relative".into(), script: script.into(), target: Some(target) }.npm_args(&adb).unwrap_err()
+        };
         for (serial, package) in [("a&calc", "com.example.app"), ("a b", "com.example.app"), ("a%PATH%", "com.example.app"), ("a", "com.example.app&calc")] {
-            let error = run_project(&adb, serial, package, false, "relative", "dev").unwrap_err();
+            let error = run(serial, package, "dev");
             assert!(!error.contains("package.json"), "{error}");
         }
         for bad in ["a&calc", "a b", "%PATH%", "-x", "", "a\"b", "a|b", "a^b"] {
             assert!(!is_script(bad), "{bad}");
-            assert!(run_project(&adb, "example", "com.example.app", false, "relative", bad).unwrap_err().contains("Tên script"));
-            assert!(run_script("relative", bad).unwrap_err().contains("Tên script"));
+            assert!(run("example", "com.example.app", bad).contains("Tên script"));
         }
         assert!(is_script("a:1_2-3.4/5+6@7"));
-        assert!(run_project(&adb, "example", "com.example.app", false, "relative", "dev").unwrap_err().contains("đường dẫn tuyệt đối"));
+        assert!(run("example", "com.example.app", "dev").contains("đường dẫn tuyệt đối"));
+    }
+
+    #[test]
+    fn copies_a_command_only_for_folders_that_shells_leave_alone() {
+        let adb = Adb { dir: PathBuf::new(), ids: Default::default() };
+        let root = std::env::temp_dir().join(format!("scrcpy-manager-test-{}", std::process::id()));
+        let copy = |name: &str, target| {
+            let project = root.join(name);
+            fs::create_dir_all(&project).unwrap();
+            fs::write(project.join("package.json"), "{}").unwrap();
+            project_command(&adb, &Run { project: project.to_string_lossy().into(), script: "dev".into(), target })
+        };
+        let target = Target { serial: "192.0.2.1:5555".into(), package: "com.example.app".into(), attach: false };
+        let (device, host) = (copy("a & b", Some(target)), copy("a & b", None));
+        let refused = ["a%PATH%", "$(calc)", "a`b", "a”b"].map(|name| copy(name, None).is_err());
+        fs::remove_dir_all(&root).unwrap();
+        let device = device.unwrap();
+        assert!(device.starts_with("npm.cmd --prefix \"") && !device.contains('\\'), "{device}");
+        assert!(device.ends_with("/a & b\" run dev -- -D 192.0.2.1:5555 -f com.example.app"), "{device}");
+        assert!(host.unwrap().ends_with("/a & b\" run dev"));
+        assert_eq!(refused, [true; 4]);
     }
 
     #[test]

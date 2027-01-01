@@ -1,7 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { deviceSerials as aliases, type MergedDevice } from './devices.ts';
+import { syncList } from './list.ts';
 import { reportError, withNotice } from './notice.ts';
 import { blocked, mergeApps, usesDevice } from './project.ts';
+import { setupRuns } from './runs.ts';
 import { config, save } from './store.ts';
 import {
   actOnToolDevice, connectedTarget, installMatchingFrida, invalidateAppNames, isToolBusy,
@@ -24,25 +26,6 @@ interface DeviceRead {
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const deviceBusy = (device: MergedDevice) => aliases(device).some(isToolBusy);
 
-function syncList<T, E extends HTMLElement>(
-  parent: HTMLElement, entries: T[], key: (entry: T) => string, create: () => E, update: (node: E, entry: T) => void,
-) {
-  const focused = document.activeElement;
-  const existing = new Map(Array.from(parent.children, (node) => [(node as E).dataset.key, node as E]));
-  for (const [index, entry] of entries.entries()) {
-    const id = key(entry);
-    const node = existing.get(id) ?? create();
-    existing.delete(id);
-    node.dataset.key = id;
-    update(node, entry);
-    if (parent.children[index] !== node) parent.insertBefore(node, parent.children[index] ?? null);
-  }
-  for (const node of existing.values()) node.remove();
-  if (focused instanceof HTMLElement && focused !== document.activeElement && parent.contains(focused) && !focused.hidden) {
-    focused.focus({ preventScroll: true });
-  }
-}
-
 export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unknown>, updateScreens: () => void) {
   const folders = $<HTMLSelectElement>('#project-folder');
   const pick = $<HTMLButtonElement>('#project-pick');
@@ -56,6 +39,8 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
   const deviceList = $('#project-devices');
   const issues = $('#project-issues');
   const run = $<HTMLButtonElement>('#project-run');
+  const runIn = $<HTMLSelectElement>('#project-run-in');
+  const runs = setupRuns(render);
   let active = false;
   let fixed = false;
   let folder = config.projects[0] ?? '';
@@ -183,6 +168,8 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
 
   function problem(device: MergedDevice, packageName: string, attachMode: boolean) {
     if (!connected(device.serial)) return { kind: 'offline', message: 'Đã ngắt kết nối' };
+    // A copied command may be used later, so the device need not be ready now.
+    if (config.runIn === 'copy') return;
     const state = reads.get(device.serial);
     if (deviceBusy(device)) return { kind: 'busy', message: 'Thiết bị đang bận' };
     if (state?.error) return { kind: 'error', message: state.error };
@@ -259,7 +246,7 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
       box.checked = Boolean(picked);
       node.querySelector('strong')!.textContent = label(device);
       node.querySelector('small')!.textContent = reads.get(device.serial)?.pending || issue?.kind === 'reading' ? 'đang kiểm tra…'
-        : issue ? 'chưa chạy được' : opened.has(device.serial) ? 'đã mở terminal' : 'sẵn sàng';
+        : runs.isRunning(device) ? 'đang chạy' : issue ? 'chưa chạy được' : opened.has(device.serial) ? 'đã mở terminal' : 'sẵn sàng';
       box.onchange = () => {
         selection = (selection ?? []).filter((item) => item.device.serial !== device.serial);
         if (box.checked) {
@@ -311,6 +298,7 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
 
   function render() {
     if (!active) return;
+    runs.render(fixed ? rememberedTarget() ?? null : undefined);
     const script = action();
     const deviceAction = Boolean(script && needsDevice(script));
     const packageName = settings().package ?? '';
@@ -336,7 +324,9 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
       ready = renderDevices(packageName);
     }
     const runCount = ready || count;
-    run.textContent = deviceAction && runCount > 1 ? `Chạy trên ${runCount} máy` : script && !deviceAction ? `Chạy ${script.name}` : 'Chạy';
+    const copying = config.runIn === 'copy';
+    run.textContent = deviceAction && runCount > 1 ? `${copying ? 'Copy lệnh cho' : 'Chạy trên'} ${runCount} máy`
+      : copying ? 'Copy lệnh' : script && !deviceAction ? `Chạy ${script.name}` : 'Chạy';
     const missing = !script ? 'Chưa có action để chạy' : deviceAction && !packageName ? 'Chọn app'
       : deviceAction && !count ? 'Chọn thiết bị' : '';
     const noReady = deviceAction && !ready;
@@ -372,6 +362,12 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
     void loadFolder(config.projects[0] ?? '');
     if (!folder) pick.focus();
   };
+  runIn.value = config.runIn;
+  runIn.onchange = () => {
+    config.runIn = runIn.value;
+    save();
+    render();
+  };
   withDevice.onchange = () => {
     const script = action();
     if (!script) return;
@@ -394,14 +390,39 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
     const packageName = settings().package ?? '';
     const attachMode = attach.checked;
     const picked = selected();
+    const where = config.runIn;
+    const request = (serial?: string) => ({
+      run: { project, script: script.name, target: serial ? { serial, package: packageName, attach: attachMode } : null },
+    });
+    async function launch(serial?: string, device?: MergedDevice) {
+      const suffix = device ? ` với ${packageName}` : '';
+      if (where === 'app') {
+        await runs.start(device, project, script!.name, request(serial));
+        return `Đang chạy ${script!.name}${suffix}.`;
+      }
+      await invoke('frida_open_project', { ...request(serial), terminal: where });
+      return `Đã mở terminal chạy ${script!.name}${suffix}.`;
+    }
     running = true;
     render();
     try {
-      if (!deviceAction) {
-        await withNotice(`Đang chạy ${script.name}…`, async () => {
-          await invoke('frida_run_script', { project, script: script.name });
-          return `Đã mở terminal chạy ${script.name}.`;
+      if (where === 'copy') {
+        await withNotice('Đang copy lệnh…', async () => {
+          const targets = deviceAction ? picked.filter(({ serial }) => connected(serial)) : [undefined];
+          const results = await Promise.allSettled(targets.map((device) =>
+            invoke<string>('frida_project_command', request(device?.serial))));
+          const lines = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+          for (const [i, result] of results.entries()) {
+            if (result.status === 'rejected') reportError(String(result.reason), targets[i]?.model);
+          }
+          if (!lines.length) throw 'Chưa copy được lệnh nào.';
+          await navigator.clipboard.writeText(lines.join('\n'));
+          return lines.length > 1 ? `Đã copy ${lines.length} lệnh, mỗi máy một dòng.` : 'Đã copy lệnh.';
         });
+        return;
+      }
+      if (!deviceAction) {
+        await withNotice(`Đang mở ${script.name}…`, () => launch());
         return;
       }
       for (const device of picked) {
@@ -417,13 +438,13 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
         await openScreen(device).catch((error) => reportError(String(error), device.model));
         if (!connected(device.serial)) return;
         if (deviceBusy(device)) {
-          reportError('Thiết bị đang bận. Chưa mở terminal.', device.model);
+          reportError('Thiết bị đang bận. Chưa chạy project.', device.model);
           return;
         }
         await actOnToolDevice(device, 'Đang mở project Frida…', async (serial) => {
-          await invoke('frida_run_project', { serial, package: packageName, attach: attachMode, project, script: script.name });
-          opened.add(serial);
-          return `Đã mở terminal chạy ${script.name} với ${packageName}.`;
+          const message = await launch(serial, device);
+          if (where !== 'app') opened.add(serial);
+          return message;
         });
       }));
     } finally {

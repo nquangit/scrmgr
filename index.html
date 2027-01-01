@@ -36,6 +36,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>
         Hoạt động <span id="activity-count" class="rail-badge" hidden></span>
       </button>
+      <button data-tab="changelog" aria-controls="tab-changelog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2"/></svg>
+        Changelog
+      </button>
     </nav>
 
     <main>
@@ -206,19 +210,42 @@
               </section>
             </div>
             <footer id="project-run-footer" hidden>
+              <label class="inline">Chạy bằng
+                <select id="project-run-in">
+                  <option value="app">Trong app</option>
+                  <option value="cmd">Terminal: cmd</option>
+                  <option value="powershell">Terminal: Windows PowerShell</option>
+                  <option value="pwsh">Terminal: PowerShell 7 (pwsh)</option>
+                  <option value="copy">Chỉ copy lệnh</option>
+                </select>
+              </label>
               <button id="project-run" class="primary" aria-describedby="project-run-state" disabled>Chạy</button>
               <small id="project-run-state" role="status"></small>
             </footer>
           </div>
-          <p id="project-host-only" hidden>Action này chạy trong terminal trên máy tính.</p>
-          <div id="project-device-view" hidden>
-            <div id="project-device-panel">
-              <h2 id="project-devices-heading">Thiết bị</h2>
-              <p id="project-devices-empty" hidden>Chưa có thiết bị sẵn sàng.</p>
-              <div id="project-devices" role="group" aria-labelledby="project-devices-heading"></div>
-              <ul id="project-issues"></ul>
+          <div id="project-view">
+            <p id="project-host-only" hidden>Action này chạy trên máy tính, không cần thiết bị.</p>
+            <div id="project-device-view" hidden>
+              <div id="project-device-panel">
+                <h2 id="project-devices-heading">Thiết bị</h2>
+                <p id="project-devices-empty" hidden>Chưa có thiết bị sẵn sàng.</p>
+                <div id="project-devices" role="group" aria-labelledby="project-devices-heading"></div>
+                <ul id="project-issues"></ul>
+              </div>
+              <div id="project-screen-slot"></div>
             </div>
-            <div id="project-screen-slot"></div>
+            <section id="project-output-panel" aria-label="Project đang chạy" hidden>
+              <div class="actions">
+                <div id="project-runs" class="actions" role="group" aria-label="Chọn đầu ra"></div>
+                <button id="project-stop">Dừng</button>
+                <button id="project-close">Đóng</button>
+              </div>
+              <pre id="project-output" class="output" tabindex="0" aria-label="Đầu ra của project"></pre>
+              <form id="project-input">
+                <input placeholder="Lệnh Frida, ví dụ %reload" aria-label="Gửi vào project đang chạy" autocomplete="off" spellcheck="false" />
+                <button>Gửi</button>
+              </form>
+            </section>
           </div>
         </section>
         <div class="tab-scroll" id="frida-tools">
@@ -292,6 +319,66 @@
           <button id="adb-stop" type="button" hidden>Dừng</button>
         </form>
         <small>File tương đối được lưu vào thư mục Tải xuống.</small>
+      </section>
+
+      <section class="tab" id="tab-changelog" hidden>
+        <header class="tab-header"><h1>Changelog</h1></header>
+        <div class="tab-scroll" tabindex="0" aria-label="Các thay đổi theo phiên bản">
+          <div class="content">
+            <h2>0.7.0</h2>
+            <ul>
+              <li>Project Frida chạy ngay trong app: xem đầu ra, gõ lệnh Frida và dừng ngay trên trang Project.</li>
+              <li>Chọn cách chạy project: trong app, mở terminal (cmd, Windows PowerShell, PowerShell 7) hoặc chỉ copy lệnh cho từng máy.</li>
+              <li>Thêm trang Changelog.</li>
+            </ul>
+            <h2>0.6.0</h2>
+            <ul>
+              <li>Trang riêng cho từng máy: tổng quan, ứng dụng, Frida, log, lệnh adb, kèm màn hình ngay bên cạnh.</li>
+              <li>Thao tác trên nhiều máy cùng lúc: proxy Burp, CA, APK, frida-server, có kết quả riêng cho từng máy.</li>
+              <li>Trang chạy project Frida: chọn thư mục, action, app và nhiều máy, xem màn hình ngay bên cạnh.</li>
+              <li>Danh sách ứng dụng hiện cả tên app lẫn package.</li>
+              <li>Tab Ứng dụng bên trái đã chuyển vào trang của từng máy.</li>
+              <li>Sửa lỗi F5 hoặc Ctrl+R tải lại cửa sổ, làm mất màn hình và chạy lại lệnh adb.</li>
+            </ul>
+            <h2>0.5.0</h2>
+            <ul>
+              <li>Tự kiểm tra bản mới khi mở app. Bản cài đặt cập nhật được ngay trong app, bản portable mở trang tải.</li>
+              <li>Mở app lần nữa thì hiện lại cửa sổ đang chạy.</li>
+            </ul>
+            <h2>0.4.0</h2>
+            <ul>
+              <li>Bật, tắt proxy Burp và cài CA cho từng máy.</li>
+              <li>Chạy project Frida với một app, bằng cách mở lại app hoặc gắn vào app đang chạy.</li>
+              <li>Script có sẵn: bypass SSL pinning, bypass root, SMS giả.</li>
+              <li>Lưu dữ liệu app và ảnh chụp màn hình vào thư mục Tải xuống.</li>
+              <li>Giữ máy thức, tắt màn hình điện thoại, tắt nhận clipboard, tắt adb Wi-Fi.</li>
+            </ul>
+            <h2>0.3.0</h2>
+            <ul>
+              <li>Tab Log: xem logcat trực tiếp, lọc theo app, mức và chữ, lưu ra file.</li>
+              <li>Tab Lệnh adb: chạy lệnh adb bất kỳ và xem đầu ra ngay.</li>
+              <li>Lấy APK của app về máy tính, kéo thả APK vào app để cài.</li>
+              <li>Xem và dừng tiến trình trên máy.</li>
+              <li>Đồng loạt: lặp lại thao tác trên mọi màn hình đang mở.</li>
+              <li>Máy nối cả USB lẫn Wi-Fi chỉ hiện một dòng.</li>
+              <li>Hiện phần trăm khi tải frida-server.</li>
+            </ul>
+            <h2>0.2.0</h2>
+            <ul>
+              <li>Giao diện mới chia theo tab, có ngăn bên cho công cụ nhanh, kết nối và hoạt động.</li>
+              <li>Các màn hình có diện tích gần bằng nhau, tự chuyển sang xem một máy khi thiếu chỗ.</li>
+              <li>Hiện tiến trình và lỗi bằng thông báo, hoàn tác được khi quên thiết bị.</li>
+            </ul>
+            <h2>0.1.0</h2>
+            <ul>
+              <li>Xem và điều khiển nhiều máy Android trong một cửa sổ, qua USB và Wi-Fi.</li>
+              <li>Nhớ thiết bị, chọn chất lượng hình và bố cục, kéo để đổi chỗ màn hình.</li>
+              <li>Chép clipboard của điện thoại sang máy tính.</li>
+              <li>Xem, mở và dừng ứng dụng.</li>
+              <li>Tải, cài, chạy và dừng frida-server.</li>
+            </ul>
+          </div>
+        </div>
       </section>
     </main>
 

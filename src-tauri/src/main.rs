@@ -221,14 +221,25 @@ fn frida_project(folder: String) -> Result<Vec<frida::Script>, String> {
     frida::project_scripts(&folder)
 }
 
-#[tauri::command(async)]
-fn frida_run_project(adb: State<Adb>, serial: String, package: String, attach: bool, project: String, script: String) -> Result<(), String> {
-    frida::run_project(&adb, &serial, &package, attach, &project, &script)
+/// Lasts as long as the project runs, so it must not hold one of the few threads that commands share.
+#[tauri::command]
+async fn frida_run_project(app: AppHandle, run: frida::Run, output: Channel<InvokeResponseBody>) -> Result<Option<i32>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let command = frida::project_process(&app.state::<Adb>(), &run);
+        app.state::<console::Console>().stream(command, true, &output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]
-fn frida_run_script(project: String, script: String) -> Result<(), String> {
-    frida::run_script(&project, &script)
+fn frida_open_project(adb: State<Adb>, run: frida::Run, terminal: frida::Terminal) -> Result<(), String> {
+    frida::open_project(&adb, &run, terminal)
+}
+
+#[tauri::command(async)]
+fn frida_project_command(adb: State<Adb>, run: frida::Run) -> Result<String, String> {
+    frida::project_command(&adb, &run)
 }
 
 #[tauri::command(async)]
@@ -358,7 +369,8 @@ fn main() {
             list_processes,
             kill_process,
             console::run_adb,
-            console::stop_adb,
+            console::stop_command,
+            console::send_input,
             frida_host_version,
             frida_status,
             frida_install,
@@ -368,7 +380,8 @@ fn main() {
             pick_apks,
             frida_project,
             frida_run_project,
-            frida_run_script,
+            frida_open_project,
+            frida_project_command,
             frida_run_bypass,
             send_sms,
             start_session,

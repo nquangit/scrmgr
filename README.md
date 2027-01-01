@@ -76,7 +76,13 @@ To read HTTPS, click **Cài CA từ Burp** (Install CA from Burp) on the device'
 
 With two or more devices connected, tick them in the **Thiết bị** list to turn the proxy on or off, install a CA or APKs, or install and start the `frida-server` that matches your computer on all of them at once. The result of each device is listed there, and a busy device is skipped. After a new CA you can restart those phones together.
 
-To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device gets a terminal with `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the page says why. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
+To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device runs `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the page says why. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
+
+**Chạy bằng** (Run with) above the button chooses where a project runs:
+
+- **Trong app** (In the app): the output shows on the page, with a box to type Frida commands and a **Dừng** (Stop) button. Running again on a device stops its previous run, and closing the app stops them all.
+- **Terminal**: a separate cmd, Windows PowerShell or PowerShell 7 window for each device. Use this for Tab completion and command history.
+- **Chỉ copy lệnh** (Only copy the command): copies one command for each device and runs nothing.
 
 The **⋯** menu of an app also has the SSL pinning and root bypasses. They restart the app and last until you close their terminal. **Script có sẵn** (Ready-made scripts) under **Frida** has the fake SMS form: a numeric sender and up to 70 characters. Use these only on devices and apps you are allowed to test.
 
