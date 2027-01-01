@@ -4,6 +4,8 @@ export interface SavedDevice {
   model: string;
   wifi: boolean;
   quality?: string;
+  /** See `Device.id`. */
+  id?: string;
 }
 
 interface Config {

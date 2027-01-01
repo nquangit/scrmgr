@@ -31,6 +31,16 @@ test('scroll', () => {
   assert.equal(hex(p.scroll({ x: 260, y: 1026 }, screen, 0, 1)), '03' + position + '0000' + '0800' + '00000000');
 });
 
+test('moves touches and scrolls to a screen of another size', () => {
+  const [from, to] = [{ width: 400, height: 800 }, { width: 800, height: 1000 }];
+  const point = { x: 100, y: 200 };
+  const moved = { x: 200, y: 250 };
+  assert.deepEqual(p.retarget(p.touch(p.Action.Down, 7n, point, from), to), p.touch(p.Action.Down, 7n, moved, to));
+  assert.deepEqual(p.retarget(p.scroll(point, from, 1, -1), to), p.scroll(moved, to, 1, -1));
+  const key = p.keycode(p.Action.Down, 3);
+  assert.equal(p.retarget(key, to), key);
+});
+
 test('clipboard and single-byte messages', () => {
   assert.equal(hex(p.setClipboard('hé', true)), '09' + '0000000000000000' + '01' + '00000003' + '68c3a9');
   assert.equal(hex(p.rotateDevice()), '0b');

@@ -73,7 +73,7 @@ export function reportError(message: string, device?: string) {
   makeNotice().show(device ? `${device}: ${message}` : message, true);
 }
 
-export async function withNotice(progress: string, action: () => Promise<string | void>, device?: string) {
+export async function withNotice(progress: string, action: (update: (message: string) => void) => Promise<string | void>, device?: string) {
   const notice = makeNotice();
   const label = (message: string) => device ? `${device}: ${message}` : message;
   // "Đang mở màn hình…" is listed as "Mở màn hình" once it has ended.
@@ -81,7 +81,7 @@ export async function withNotice(progress: string, action: () => Promise<string 
   const finish = progress ? addActivity(progress, 'doing', device) : undefined;
   if (progress) notice.show(label(progress));
   try {
-    const done = await action();
+    const done = await action((message) => notice.show(label(message)));
     finish?.('done', done || summary);
     if (done) {
       notice.show(label(done));

@@ -15,6 +15,7 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 **Screen mirroring and control**
 
 - Several Android screens side by side, with automatic, single-row or 1–4 column layouts. Drag to reorder, or view one at a time.
+- Broadcast mode: repeat touches, keys and text on every open screen.
 - Touch, scroll, keyboard, navigation, volume, power and rotation.
 - Four quality presets per device, from 720p at 30 fps to native resolution at 60 fps.
 - Clipboard sync in both directions, and Unicode text input.
@@ -23,11 +24,17 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 
 - Connect over USB or Wi-Fi, and switch a USB device to Wi-Fi in one click.
 - Wireless debugging with a pairing code (Android 11+).
+- A phone connected over both USB and Wi-Fi is listed once.
+- Drop `.apk` files on a screen to install them, split APKs included.
 - Remembers devices and their quality setting.
 
 **Android pentesting tools**
 
 - List running, user and system packages with their PIDs. Filter, launch, stop, or copy a package name.
+- Save an app's APK, with its splits, to the Downloads folder.
+- List native processes and stop them.
+- Live logcat, filtered by app, level or text, and saved to a file.
+- Run any `adb` command and see its output as it arrives.
 - Download, install, start and stop `frida-server`. The build is picked for the device's CPU, defaults to the version of Frida on your computer, and is checked against the SHA-256 published on GitHub when there is one.
 
 Audio forwarding and screen recording are not supported.
@@ -42,7 +49,7 @@ Audio forwarding and screen recording are not supported.
 
 `adb` and `scrcpy-server` are included. The files are not code-signed, so Windows SmartScreen may show a warning.
 
-**Requirements:** Windows, and a device with Android 5.0 or later. Mirroring does not need root; starting and stopping `frida-server` does.
+**Requirements:** Windows, and a device with Android 5.0 or later. Mirroring does not need root; starting and stopping `frida-server`, and stopping a process, does.
 
 ## Getting started
 
@@ -65,7 +72,7 @@ For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a devi
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste the computer's clipboard |
 | <kbd>Ctrl</kbd>+<kbd>A</kbd>…<kbd>Z</kbd> | Sent to the device |
 | <kbd>F6</kbd> | Move the keyboard between the device and its buttons |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>4</kbd> | Switch tabs |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>6</kbd> | Switch tabs |
 
 ## Build from source
 
@@ -93,8 +100,11 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 **Scrcpy Manager** là phần mềm Windows để chiếu và điều khiển nhiều điện thoại Android cùng lúc trong một cửa sổ, qua cáp USB hoặc Wi-Fi. Giao diện tiếng Việt, không cần gõ lệnh, không cần root để chiếu màn hình.
 
 - Xem nhiều màn hình cạnh nhau, kéo để sắp xếp, phóng to từng máy, chỉnh chất lượng riêng.
+- Điều khiển đồng loạt: thao tác trên một máy, mọi máy đang mở cùng làm theo.
 - Điều khiển bằng chuột và bàn phím, gõ được tiếng Việt, đồng bộ clipboard hai chiều.
 - Chuyển từ USB sang Wi-Fi bằng một nút, ghép nối bằng mã trên Android 11+.
+- Kéo file `.apk` vào màn hình để cài, lấy APK của app về máy tính.
+- Xem và lọc logcat, chạy lệnh `adb` trực tiếp, xem và dừng tiến trình native (dừng cần root).
 - Công cụ pentest Android: danh sách app/package kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
 
 **Cách dùng:** tải [bộ cài](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Setup.exe) hoặc [bản portable](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Portable.zip), bật **Gỡ lỗi USB** trên điện thoại, cắm cáp, chấp nhận yêu cầu gỡ lỗi rồi bấm **Mở màn hình**.

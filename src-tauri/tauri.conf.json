@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Scrcpy Manager", "width": 1280, "height": 800, "minWidth": 720, "minHeight": 480, "dragDropEnabled": false }],
+    "windows": [{ "title": "Scrcpy Manager", "width": 1280, "height": 800, "minWidth": 720, "minHeight": 480, "dragDropEnabled": true }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'",
       "devCsp": "default-src 'self'; connect-src ipc: http://ipc.localhost ws://localhost:1420 http://localhost:1420; style-src 'self' 'unsafe-inline'"

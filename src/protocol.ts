@@ -66,6 +66,21 @@ export function scroll(at: Point, screen: Size, h: number, v: number): Uint8Arra
   return bytes;
 }
 
+/** Moves a touch or scroll message to the same relative place on a screen of another size. */
+export function retarget(message: Uint8Array, screen: Size): Uint8Array {
+  const offset = { 2: 10, 3: 1 }[message[0]];
+  if (offset === undefined) return message;
+  const bytes = message.slice();
+  const view = new DataView(bytes.buffer);
+  const scale = (at: number, size: number, target: number) => (view.getInt32(at) / view.getUint16(size)) * target;
+  const at = {
+    x: scale(offset, offset + 8, screen.width),
+    y: scale(offset + 4, offset + 10, screen.height),
+  };
+  writePosition(view, offset, at, screen);
+  return bytes;
+}
+
 export function setClipboard(value: string, paste: boolean): Uint8Array {
   const encoded = utf8(value, MAX_CLIPBOARD_BYTES);
   const [bytes, view] = message(9, 14 + encoded.length);

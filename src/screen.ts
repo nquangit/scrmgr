@@ -61,6 +61,8 @@ export interface Screen {
   zoomButton: HTMLButtonElement;
   readonly ratio: number;
   setVisible(visible: boolean): void;
+  /** Input repeated from another screen. */
+  receive(message: Uint8Array): void;
   close(): void;
 }
 
@@ -69,6 +71,8 @@ interface Options {
   ratio?: number;
   onQuality(quality: string): void;
   onResize(): void;
+  /** Everything the user does to the device. */
+  onInput(message: Uint8Array): void;
   onZoom(): void;
   onMove(before: boolean): void;
   onTools(trigger: HTMLButtonElement, fallback: HTMLElement): void;
@@ -78,11 +82,17 @@ interface Options {
 
 /** Resolves once the device is connected. */
 export async function openScreen(serial: string, options: Options): Promise<Screen> {
-  const { quality, onQuality, onClose, onResize, onZoom, onMove, onTools } = options;
+  const { quality, onQuality, onClose, onResize, onInput, onZoom, onMove, onTools } = options;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false })!;
   let control: ControlQueue | undefined;
   const send = (message: Uint8Array) => void control?.send(message);
+  const input = (message: Uint8Array) => {
+    send(message);
+    onInput(message);
+  };
+  /** From the stream, as the canvas falls behind while the screen is hidden. */
+  let size: protocol.Size | undefined;
 
   let config = new Uint8Array();
   let waitingForKey = true;
@@ -125,7 +135,9 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     }
     if (decoder.state === 'closed') return;
     const packet = protocol.parseVideoPacket(buffer);
-    if (packet.kind === 'config') {
+    if (packet.kind === 'session') {
+      size = { width: packet.width, height: packet.height };
+    } else if (packet.kind === 'config') {
       config = new Uint8Array(packet.data);
       decoder.configure({ codec: protocol.avcCodec(config), optimizeForLatency: true });
       waitingForKey = true;
@@ -164,11 +176,11 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   control = new ControlQueue(session.id);
 
   const pressKey = (code: number, meta = 0) => {
-    send(protocol.keycode(Action.Down, code, meta));
-    send(protocol.keycode(Action.Up, code, meta));
+    input(protocol.keycode(Action.Down, code, meta));
+    input(protocol.keycode(Action.Up, code, meta));
   };
-  listenToPointer(canvas, send, pressKey);
-  listenToKeyboard(canvas, send, pressKey);
+  listenToPointer(canvas, input, pressKey);
+  listenToKeyboard(canvas, input, pressKey);
 
   const element = document.createElement('section');
   element.className = 'screen';
@@ -193,7 +205,6 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   title.title = serial;
   const zoomButton = button('Xem một máy', onZoom, 'M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4');
   zoomButton.setAttribute('aria-pressed', 'false');
-  header.draggable = true;
   header.append(title, zoomButton, button('Đóng màn hình', close, 'm6 6 12 12M18 6 6 18'));
 
   const view = document.createElement('div');
@@ -210,7 +221,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   const extra: [name: string, action: () => void, path: string][] = [
     ['Giảm âm lượng', () => pressKey(Key.VolumeDown), 'M3 9h4l5-4v14l-5-4H3zM16 12h5'],
     ['Tăng âm lượng', () => pressKey(Key.VolumeUp), 'M3 9h4l5-4v14l-5-4H3zM16 12h6m-3-3v6'],
-    ['Xoay màn hình', () => send(protocol.rotateDevice()), 'M20 8a8 8 0 1 0 0 8m0-13v5h-5'],
+    ['Xoay màn hình', () => input(protocol.rotateDevice()), 'M20 8a8 8 0 1 0 0 8m0-13v5h-5'],
     ['Nguồn', () => pressKey(Key.Power), 'M12 3v9m5-6a8 8 0 1 1-10 0'],
   ];
   const menu = document.createElement('details');
@@ -296,6 +307,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   return {
     element, zoomButton, close,
     get ratio() { return hasFrame ? canvas.width / canvas.height : options.ratio ?? 0.45; },
+    receive(message) { if (size) send(protocol.retarget(message, size)); },
     setVisible(next) {
       if (visible === next) return;
       visible = next;

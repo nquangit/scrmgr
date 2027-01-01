@@ -1,7 +1,9 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     process::{Command, Stdio},
-    thread::sleep,
+    sync::{Arc, Mutex},
+    thread::{self, sleep},
     time::Duration,
 };
 
@@ -17,10 +19,14 @@ pub struct Device {
     pub state: String,
     pub model: String,
     pub wifi: bool,
+    /// The device's own serial number, the same over USB and Wi-Fi. `None` until it has been read.
+    pub id: Option<String>,
 }
 
 pub struct Adb {
     pub dir: PathBuf,
+    /// Device ids by adb serial, `None` while one is being read.
+    pub ids: Arc<Mutex<HashMap<String, Option<String>>>>,
 }
 
 impl Adb {
@@ -54,7 +60,39 @@ impl Adb {
     }
 
     pub fn devices(&self) -> Result<Vec<Device>, String> {
-        Ok(parse_devices(&self.run(&["devices", "-l"])?))
+        let mut devices = parse_devices(&self.run(&["devices", "-l"])?);
+        let mut ids = self.ids.lock().unwrap();
+        // An address may belong to another device the next time it connects.
+        ids.retain(|serial, _| devices.iter().any(|d| d.serial == *serial && d.state == "device"));
+        for device in devices.iter_mut().filter(|d| d.state == "device") {
+            match ids.get(&device.serial) {
+                Some(id) => device.id = id.clone(),
+                None => {
+                    ids.insert(device.serial.clone(), None);
+                    self.read_id(device.serial.clone());
+                }
+            }
+        }
+        Ok(devices)
+    }
+
+    /// Runs in the background, because a device that does not answer must not hold up the list.
+    fn read_id(&self, serial: String) {
+        let ids = self.ids.clone();
+        let mut command = self.command(&["-s", &serial, "shell", "getprop ro.serialno"]);
+        thread::spawn(move || {
+            let out = command.output().ok().filter(|out| out.status.success());
+            let mut ids = ids.lock().unwrap();
+            match out {
+                Some(out) => {
+                    if let Some(id) = ids.get_mut(&serial) {
+                        *id = parse_id(&String::from_utf8_lossy(&out.stdout));
+                    }
+                }
+                // Read again on the next poll.
+                None => drop(ids.remove(&serial)),
+            }
+        });
     }
 
     pub fn connect(&self, address: &str) -> Result<(), String> {
@@ -115,9 +153,16 @@ fn parse_devices(out: &str) -> Vec<Device> {
                 state: state.into(),
                 model: model.replace('_', " "),
                 wifi: serial.contains(':') || serial.contains("._adb-tls-connect."),
+                id: None,
             })
         })
         .collect()
+}
+
+/// Cheap devices ship with placeholders, which would make different devices look the same.
+fn parse_id(out: &str) -> Option<String> {
+    let id = out.trim();
+    (!matches!(id, "" | "unknown" | "0123456789ABCDEF")).then(|| id.into())
 }
 
 /// Accepts `host` or `host:port`. Rejects anything adb could read as an option.
@@ -146,6 +191,12 @@ fn parse_wifi_ip(route: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_placeholder_ids() {
+        assert_eq!(parse_id("serial1\r\n").as_deref(), Some("serial1"));
+        assert!(["", "unknown\n", "0123456789ABCDEF"].iter().all(|out| parse_id(out).is_none()));
+    }
 
     #[test]
     fn parses_device_list() {

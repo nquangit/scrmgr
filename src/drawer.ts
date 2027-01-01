@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { withNotice } from './notice.ts';
 import {
-  actOnToolDevice, fridaMatches, isToolBusy, readApps, readFrida, toolBusyChanges, type ToolDevice,
+  actOnToolDevice, fridaMatches, isToolBusy, pullApk, readApps, readFrida, requestLog, toolBusyChanges, type ToolDevice,
 } from './tools.ts';
 
 const drawer = document.querySelector<HTMLElement>('#drawer')!;
@@ -182,6 +182,8 @@ function renderQuickApp(panel: HTMLElement, apps: Awaited<ReturnType<typeof read
     await navigator.clipboard.writeText(name);
     return `Đã chép ${name}`;
   }, quick?.device.model));
+  button(group, 'Xem log', () => { if (quick) requestLog(quick.device, name); });
+  deviceAction(group, 'Lấy APK', 'Đang lấy APK…', (serial) => pullApk(serial, name));
 }
 
 function renderQuickFrida(panel: HTMLElement, [{ installed, running }, version]: Awaited<ReturnType<typeof readFrida>>) {

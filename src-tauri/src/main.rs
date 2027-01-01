@@ -2,7 +2,9 @@
 
 mod adb;
 mod apps;
+mod console;
 mod frida;
+mod processes;
 mod session;
 
 use std::{
@@ -76,6 +78,44 @@ fn stop_app(adb: State<Adb>, serial: String, package: String) -> Result<(), Stri
 }
 
 #[tauri::command(async)]
+fn pull_apk(app: AppHandle, adb: State<Adb>, serial: String, package: String) -> Result<String, String> {
+    let downloads = app.path().download_dir().map_err(|e| format!("Không tìm thấy thư mục Tải xuống: {e}"))?;
+    let base = apps::pull_apk(&adb, &serial, &package, &downloads)?;
+    let directory = base.parent().unwrap();
+    let count = std::fs::read_dir(directory).map_err(|e| format!("Không đọc được thư mục {}: {e}", directory.display()))?.count();
+    let message = format!("Đã lưu {count} file APK vào {}", directory.display());
+    #[cfg(windows)]
+    let message = {
+        use std::{ffi::OsString, os::windows::process::CommandExt, process::Command};
+
+        // Explorer parses /select and its quoted path as a single raw argument.
+        let mut argument = OsString::from("/select,\"");
+        argument.push(&base);
+        argument.push("\"");
+        match Command::new("explorer.exe").raw_arg(argument).spawn() {
+            Ok(_) => message,
+            Err(e) => format!("{message}\nKhông mở được Explorer: {e}"),
+        }
+    };
+    Ok(message)
+}
+
+#[tauri::command(async)]
+fn install_apks(adb: State<Adb>, serial: String, paths: Vec<PathBuf>) -> Result<String, String> {
+    apps::install(&adb, &serial, paths)
+}
+
+#[tauri::command(async)]
+fn list_processes(adb: State<Adb>, serial: String) -> Result<Vec<processes::Process>, String> {
+    processes::list(&adb, &serial)
+}
+
+#[tauri::command(async)]
+fn kill_process(adb: State<Adb>, serial: String, pid: u32, name: String) -> Result<(), String> {
+    processes::kill(&adb, &serial, pid, &name)
+}
+
+#[tauri::command(async)]
 fn frida_host_version() -> Option<String> {
     frida::host_version()
 }
@@ -86,8 +126,10 @@ fn frida_status(adb: State<Adb>, serial: String) -> Result<frida::Status, String
 }
 
 #[tauri::command(async)]
-fn frida_install(adb: State<Adb>, serial: String, version: String) -> Result<String, String> {
-    frida::install(&adb, &serial, &version)
+fn frida_install(adb: State<Adb>, serial: String, version: String, progress: Channel<u8>) -> Result<String, String> {
+    frida::install(&adb, &serial, &version, |percent| {
+        let _ = progress.send(percent);
+    })
 }
 
 #[tauri::command(async)]
@@ -166,6 +208,7 @@ fn send_control(sessions: State<Sessions>, request: Request) -> Result<(), Strin
 fn main() {
     tauri::Builder::default()
         .manage(Sessions::default())
+        .manage(console::Console::default())
         .setup(|app| {
             // A running adb daemon locks adb.exe. Using the source copy in development keeps
             // `cargo build` from failing when it refreshes the copy in target/.
@@ -174,7 +217,7 @@ fn main() {
             } else {
                 app.path().resource_dir()?
             };
-            app.manage(Adb { dir });
+            app.manage(Adb { dir, ids: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -186,6 +229,12 @@ fn main() {
             list_apps,
             launch_app,
             stop_app,
+            pull_apk,
+            install_apks,
+            list_processes,
+            kill_process,
+            console::run_adb,
+            console::stop_adb,
             frida_host_version,
             frida_status,
             frida_install,
@@ -195,6 +244,11 @@ fn main() {
             stop_session,
             send_control
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to start Scrcpy Manager");
+        .build(tauri::generate_context!())
+        .expect("failed to start Scrcpy Manager")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<console::Console>().stop_all();
+            }
+        });
 }

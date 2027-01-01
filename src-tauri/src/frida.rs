@@ -51,7 +51,8 @@ pub fn status(adb: &Adb, serial: &str) -> Result<Status, String> {
 }
 
 /// Installs `version`, or the latest release when it is empty. Returns a message for the user.
-pub fn install(adb: &Adb, serial: &str, version: &str) -> Result<String, String> {
+/// `progress` receives the percentage downloaded.
+pub fn install(adb: &Adb, serial: &str, version: &str, progress: impl Fn(u8)) -> Result<String, String> {
     let version = version.trim();
     if !version.is_empty() && !is_version(version) {
         return Err("Phiên bản phải có dạng 17.4.4".into());
@@ -72,11 +73,11 @@ pub fn install(adb: &Adb, serial: &str, version: &str) -> Result<String, String>
 
     // The release page, because the GitHub API allows only 60 calls per hour and IP address,
     // which people behind a shared VPN use up quickly.
-    let page = download(&format!("{RELEASES}/expanded_assets/{version}"))
+    let page = download(&format!("{RELEASES}/expanded_assets/{version}"), |_| {})
         .map_err(|e| format!("Không tìm thấy bản Frida {version}: {e}"))?;
     let digest = find_digest(&String::from_utf8_lossy(&page), &format!("{file}.xz"))
         .ok_or_else(|| format!("Bản {version} không có file cho {arch}"))?;
-    let packed = download(&format!("{RELEASES}/download/{version}/{file}.xz"))?;
+    let packed = download(&format!("{RELEASES}/download/{version}/{file}.xz"), progress)?;
     if digest.as_ref().is_some_and(|expected| *expected != sha256(&packed)) {
         return Err("File tải về sai SHA-256, đã huỷ".into());
     }
@@ -126,7 +127,7 @@ pub fn kill(adb: &Adb, serial: &str, pid: u32) -> Result<(), String> {
 }
 
 /// `command` must not contain quotes. On emulators adbd itself may be root, with no `su` around.
-fn as_root(adb: &Adb, serial: &str, command: &str) -> Result<String, String> {
+pub fn as_root(adb: &Adb, serial: &str, command: &str) -> Result<String, String> {
     adb.shell(serial, &format!("if [ $(id -u) = 0 ]; then {command}; else su -c '{command}'; fi 2>&1"))
         .map_err(|e| format!("Cần quyền root trên thiết bị\n{e}"))
 }
@@ -161,8 +162,20 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     agent.get(url).header("User-Agent", "scrcpy-manager").call().map_err(|e| e.to_string())
 }
 
-fn download(url: &str) -> Result<Vec<u8>, String> {
-    get(url)?.body_mut().with_config().limit(MAX_DOWNLOAD).read_to_vec().map_err(|e| e.to_string())
+fn download(url: &str, progress: impl Fn(u8)) -> Result<Vec<u8>, String> {
+    let mut response = get(url)?;
+    let total: Option<u64> = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+    let mut reader = response.body_mut().with_config().limit(MAX_DOWNLOAD).reader();
+    let mut data = Vec::new();
+    let mut last = None;
+    while reader.by_ref().take(256 << 10).read_to_end(&mut data).map_err(|e| e.to_string())? > 0 {
+        let percent = total.filter(|t| *t > 0).map(|t| (data.len() as u64 * 100 / t).min(100) as u8);
+        if let Some(percent) = percent.filter(|_| percent != last) {
+            progress(percent);
+            last = Some(percent);
+        }
+    }
+    Ok(data)
 }
 
 /// ".../releases/latest" redirects to ".../releases/tag/VERSION".

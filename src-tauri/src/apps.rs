@@ -1,6 +1,11 @@
 //! Installed packages and their running processes.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 
@@ -36,6 +41,109 @@ pub fn launch(adb: &Adb, serial: &str, package: &str) -> Result<(), String> {
 pub fn stop(adb: &Adb, serial: &str, package: &str) -> Result<(), String> {
     check_package(package)?;
     adb.shell(serial, &format!("am force-stop {package}")).map(drop)
+}
+
+pub fn pull_apk(adb: &Adb, serial: &str, package: &str, downloads: &Path) -> Result<PathBuf, String> {
+    check_package(package)?;
+    let out = adb.shell(serial, &format!("pm path {package}"))?;
+    let apks = package_apks(&out)?;
+    let mut destination = downloads.join(package);
+    for number in 2.. {
+        match fs::create_dir(&destination) {
+            Ok(()) => break,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                destination = downloads.join(format!("{package} ({number})"));
+            }
+            Err(e) => return Err(format!("Không tạo được thư mục {}: {e}", destination.display())),
+        }
+    }
+
+    let result = (|| {
+        for &(remote, name) in &apks {
+            let local = destination.join(name);
+            // Reserve names on disk so case-insensitive collisions cannot overwrite a split.
+            File::create_new(&local).map_err(|e| format!("Không tạo được file {name}: {e}"))?;
+            let local = local.to_str().ok_or("Đường dẫn lưu APK không hợp lệ")?;
+            adb.run(&["-s", serial, "pull", remote, local]).map_err(|e| format!("Không lấy được {name}: {e}"))?;
+        }
+        let base = apks.iter().find(|(_, name)| *name == "base.apk").unwrap_or(&apks[0]);
+        Ok(destination.join(base.1))
+    })();
+    if let Err(error) = result {
+        return match fs::remove_dir_all(&destination) {
+            Ok(()) => Err(error),
+            Err(e) => Err(format!("{error}\nKhông xoá được thư mục {}: {e}", destination.display())),
+        };
+    }
+    result
+}
+
+fn package_apks(out: &str) -> Result<Vec<(&str, &str)>, String> {
+    let mut apks = Vec::new();
+    for remote in out.lines().filter_map(|line| line.strip_prefix("package:")) {
+        let name = remote.rsplit('/').next().unwrap();
+        // Windows also reserves device names when they have an extension.
+        let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|n| {
+                matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+            });
+        if !remote.starts_with('/') || !name.ends_with(".apk") || reserved
+            || name.contains(['\\', '/', ':', '<', '>', '"', '|', '?', '*']) || name.chars().any(char::is_control)
+        {
+            return Err(format!("Tên file APK không hợp lệ: {name:?}"));
+        }
+        apks.push((remote, name));
+    }
+    if apks.is_empty() {
+        return Err("Không tìm thấy đường dẫn APK từ pm path".into());
+    }
+    Ok(apks)
+}
+
+fn is_split_install(paths: &[PathBuf]) -> bool {
+    paths.len() > 1 && paths.iter().any(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("base.apk")))
+}
+
+pub fn install(adb: &Adb, serial: &str, paths: Vec<PathBuf>) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("Hãy chọn file .apk để cài".into());
+    }
+    for path in &paths {
+        if !path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".apk")) {
+            return Err(format!("Chỉ nhận file .apk: {}", path.display()));
+        }
+    }
+    let paths: Vec<_> = paths.into_iter().map(|path| {
+        std::path::absolute(&path).map_err(|e| format!("Đường dẫn {} không hợp lệ: {e}", path.display()))
+    }).collect::<Result<_, _>>()?;
+    let install = |verb, paths: &[PathBuf]| {
+        let out = adb.command(&["-s", serial, verb, "-r"]).args(paths).output()
+            .map_err(|e| format!("Không chạy được adb: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !out.status.success() || stdout.contains("Failure [") || stderr.contains("Failure [") {
+            let details = [stdout.trim(), stderr.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            return Err(if details.is_empty() { format!("adb thoát với mã {}", out.status.code().unwrap_or(1)) } else { details });
+        }
+        Ok(())
+    };
+
+    let names: Vec<_> = paths.iter().map(|p| p.file_name().unwrap().to_string_lossy()).collect();
+    if is_split_install(&paths) {
+        install("install-multiple", &paths).map_err(|e| format!("Không cài được {}: {e}", names.join(", ")))?;
+    } else {
+        for (i, path) in paths.iter().enumerate() {
+            if let Err(e) = install("install", std::slice::from_ref(path)) {
+                let mut error = format!("Không cài được {}: {e}", names[i]);
+                if i > 0 {
+                    error.push_str(&format!("\nĐã cài trước đó: {}.", names[..i].join(", ")));
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(if paths.len() == 1 { format!("Đã cài {}.", names[0]) } else { format!("Đã cài {} file APK.", paths.len()) })
 }
 
 /// Package names reach the device shell, so nothing but their own alphabet may pass.
@@ -88,6 +196,26 @@ fn parse(out: &str) -> Option<Vec<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_all_package_apks_and_rejects_bad_names() {
+        let out = "package:/data/app/com.example.app/base.apk\r\npackage:/data/app/com.example.app/split_config.apk\n";
+        assert_eq!(package_apks(out).unwrap(), [
+            ("/data/app/com.example.app/base.apk", "base.apk"),
+            ("/data/app/com.example.app/split_config.apk", "split_config.apk"),
+        ]);
+        for out in ["", "package:/a/", "package:/a/o.exe", "package:/a/b:c.apk", "package:/a/b\\c.apk", "package:/a/b\tc.apk", "package:/a/NUL.apk"] {
+            assert!(package_apks(out).is_err(), "{out}");
+        }
+    }
+
+    #[test]
+    fn installs_splits_together_only_when_there_is_a_base_and_another_apk() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(is_split_install(&paths(&["split_config.apk", "BASE.APK"])));
+        assert!(!is_split_install(&paths(&["base.apk"])));
+        assert!(!is_split_install(&paths(&["one.apk", "two.apk"])));
+    }
 
     #[test]
     fn combines_packages_and_processes() {

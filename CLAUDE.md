@@ -54,20 +54,25 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ.
 - `adb connect` trả mã thoát 0 cả khi thất bại, nên `adb.rs` phải đọc nội dung đầu ra.
 
-- **Bốn tab** (Màn hình, Thiết bị, Ứng dụng, Frida) chỉ được ẩn/hiện bằng `hidden`. Không gỡ phần tử màn hình khi chuyển tab, vì phiên vẫn đang chạy.
+- **Sáu tab** (Màn hình, Thiết bị, Ứng dụng, Frida, Log, Lệnh adb) chỉ được ẩn/hiện bằng `hidden`. Không gỡ phần tử màn hình khi chuyển tab, vì phiên vẫn đang chạy.
 - **Bố cục màn hình:** `layout.ts` tính kích thước ảnh sao cho các máy có diện tích gần bằng nhau, `layout()` trong `main.ts` áp dụng. Header và hàng nút có kích thước cố định lấy từ hằng số trong `layout.ts`. Chế độ tự động chuyển sang xem một máy khi có ảnh hẹp hơn 150 px.
 - **Màn hình bị ẩn** (`setVisible(false)`) bỏ khung hình nhưng vẫn đọc gói config. Khi hiện lại, chỉ xin key frame nếu đã bỏ khung.
-- **Thiết bị đích** của Ứng dụng và Frida nằm trong `tools.ts`, chỉ đổi khi người dùng chọn. Máy bị ngắt thì vẫn giữ lựa chọn. Thao tác phải dùng serial chụp lúc bấm.
+- **Thiết bị đích** của Ứng dụng, Frida, Log và Lệnh adb nằm trong `tools.ts`, chỉ đổi khi người dùng chọn. Máy bị ngắt thì vẫn giữ lựa chọn. Thao tác phải dùng serial chụp lúc bấm.
 - **Thông báo** đi qua `notice.ts`: mỗi việc một thẻ, lỗi giữ tới khi người dùng đóng. File này cũng ghi danh sách Hoạt động (50 việc gần nhất, chỉ trong bộ nhớ).
 - **Drawer** (`drawer.ts`) mỗi lúc một nội dung: công cụ nhanh của một máy, Kết nối, Hoạt động. Công cụ nhanh gắn với máy đã mở nó, không đổi thiết bị đích. Mọi thao tác app/Frida đi qua `actOnToolDevice` để khoá theo serial ở cả drawer lẫn tab.
 - **Cấu hình và thiết bị đã nhớ** nằm trong `localStorage` (`src/store.ts`), khoá theo serial. Bản dev và bản release có origin khác nhau nên không dùng chung.
+- **Gộp USB và Wi-Fi** (`devices.ts`): `adb.rs` đọc `ro.serialno` ở luồng nền làm `id`, vì một máy Wi-Fi bị treo không được làm chậm danh sách. Chỉ gộp khi có nhiều nhất một cáp, vì máy rẻ có thể trùng serial. `devices` trong `main.ts` là danh sách đã gộp, `connections` là mọi kết nối; phiên màn hình vẫn theo serial của từng kết nối.
+- **Đồng loạt** (`broadcast.ts`): chỉ lặp lại thông điệp đi qua `input` trong `screen.ts`. Việc nội bộ của một màn hình (`resetVideo`) phải dùng `send`. Cử chỉ kết thúc trên đúng những máy nó bắt đầu, nếu không sẽ có ngón tay bị kẹt.
+- **Kéo thả APK:** `dragDropEnabled: true` làm sự kiện kéo thả HTML5 không chạy trên Windows, nên đổi chỗ màn hình dùng pointer events. Nghe sự kiện cần `capabilities/main.json`.
+- **Lệnh adb và Log** cùng dùng `console.rs` (`src/adb.ts`), mỗi lệnh có id riêng. `RunEvent::Exit` phải dừng mọi lệnh, vì `logcat` không tự kết thúc và Windows không dừng tiến trình con theo app. Log chỉ có PID; `logcat.ts` ghép tên app từ `list_apps` và dòng `Start proc`.
 - **Đổi chất lượng** nghĩa là mở phiên mới, thay vào chỗ cũ, rồi mới đóng phiên cũ. Vì vậy một thiết bị có thể có hai phiên trong chốc lát, và `onClose` chỉ được xoá phiên của chính nó.
 - **Clipboard:** server tự báo khi clipboard điện thoại đổi, Rust ghi vào clipboard máy tính (webview chỉ ghi được khi có focus). Chiều ngược lại đi qua Ctrl+V. Android không cho đọc clipboard khi máy đang khoá.
 
-### Lệnh chạy trên thiết bị (`apps.rs`, `frida.rs`)
+### Lệnh chạy trên thiết bị (`apps.rs`, `frida.rs`, `processes.rs`)
 
-- `adb shell` ghép tham số thành một chuỗi cho shell của thiết bị, `frida.rs` còn chạy bằng root. Mọi giá trị đưa vào `Adb::shell` phải qua hàm kiểm tra (`check_package`, `is_server_file`, `is_version`).
+- `adb shell` ghép tham số thành một chuỗi cho shell của thiết bị, `frida.rs` còn chạy bằng root. Mọi giá trị đưa vào `Adb::shell` phải qua hàm kiểm tra (`check_package`, `is_server_file`, `is_version`). Ngoại lệ duy nhất là tab Lệnh adb: người dùng tự gõ cả lệnh.
 - Tiến trình nền phải chuyển hướng cả stdin, stdout, stderr, nếu không `adb shell` không bao giờ trả về.
+- Tên file APK do thiết bị trả về là dữ liệu không tin cậy: `package_apks` kiểm tra trước khi ghi xuống đĩa.
 - File Frida giữ tên gốc `frida-server-<phiên bản>-android-<abi>` trong `/data/local/tmp`. Bản tải về được kiểm SHA-256 lấy từ trang release (`expanded_assets`, không dùng API GitHub vì giới hạn 60 lượt/giờ mỗi IP), rồi đẩy qua stdin của `adb exec-in`, không ghi ra đĩa máy tính.
 
 ## Giao thức scrcpy

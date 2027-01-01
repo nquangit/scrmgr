@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { rowMenu } from './menu.ts';
 import { withNotice } from './notice.ts';
 
 interface App {
@@ -6,6 +7,12 @@ interface App {
   user: boolean;
   foreground: boolean;
   pids: number[];
+}
+
+interface Process {
+  pid: number;
+  user: string;
+  name: string;
 }
 
 interface FridaStatus {
@@ -16,15 +23,18 @@ interface FridaStatus {
 export interface ToolDevice {
   serial: string;
   model: string;
+  id?: string | null;
 }
 
 type ToolTab = 'apps' | 'frida';
 type RowAction = [label: string, run: () => void, worksWhileBusy?: boolean];
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
-const targets = [$<HTMLSelectElement>('#apps-target'), $<HTMLSelectElement>('#frida-target')];
+const targets = [$<HTMLSelectElement>('#apps-target'), $<HTMLSelectElement>('#frida-target'),
+  $<HTMLSelectElement>('#log-target'), $<HTMLSelectElement>('#adb-target')];
 const filter = $<HTMLInputElement>('#app-filter');
 const onlyRunning = $<HTMLInputElement>('#app-running');
+const processMode = $<HTMLInputElement>('#app-processes');
 const withSystem = $<HTMLInputElement>('#app-system');
 const installForm = $<HTMLFormElement>('#frida-install');
 const versionInput = installForm.querySelector('input')!;
@@ -34,20 +44,26 @@ let devices: ToolDevice[] = [];
 let target: ToolDevice | undefined;
 let activeTab: ToolTab | undefined;
 let apps: App[] | undefined;
+let processes: Process[] | undefined;
 let loadId = 0;
 let renderedOptions = '';
 const busy = new Set<string>();
 export const toolBusyChanges = new EventTarget();
+/** Asks for the log of an app, as `[device, package]`. */
+export const logRequests = new EventTarget();
+export const requestLog = (device: ToolDevice, name: string) =>
+  logRequests.dispatchEvent(new CustomEvent('open', { detail: [device, name] }));
 export const isToolBusy = (serial: string) => busy.has(serial);
 
 export const readApps = (serial: string) => invoke<App[]>('list_apps', { serial });
+export const pullApk = (serial: string, name: string) => invoke<string>('pull_apk', { serial, package: name });
 export const readFrida = (serial: string) => Promise.all([
   invoke<FridaStatus>('frida_status', { serial }),
   invoke<string | null>('frida_host_version'),
 ]);
 export const fridaMatches = (name: string, version: string) => name.startsWith(`frida-server-${version}-`);
 
-const connectedTarget = () => devices.find((device) => device.serial === target?.serial);
+export const connectedTarget = () => devices.find((device) => device.serial === target?.serial);
 
 function syncTargets() {
   const options = devices.map(({ serial, model }) => [serial, `${model} · ${serial}`]);
@@ -76,7 +92,9 @@ export function setToolDevices(ready: ToolDevice[]) {
   const wasConnected = Boolean(connectedTarget());
   const hadDevices = devices.length > 0;
   devices = ready;
-  target = connectedTarget() ?? target ?? devices[0];
+  // The same phone may stay connected over its other connection.
+  const same = devices.find((d) => d.id && d.id === target?.id && d.model === target.model);
+  target = connectedTarget() ?? same ?? target ?? devices[0];
   syncTargets();
   const connected = Boolean(connectedTarget());
   if (previous !== target?.serial || wasConnected !== connected || (!connected && hadDevices !== (ready.length > 0))) {
@@ -125,7 +143,7 @@ async function loadActive() {
   const tab = activeTab;
   if (!tab) return;
   const device = connectedTarget();
-  apps = undefined;
+  apps = processes = undefined;
   $(`#${tab}`).replaceChildren();
   if (tab === 'frida') host.hidden = true;
   updateControls(tab);
@@ -140,7 +158,12 @@ async function loadActive() {
   showState(tab, 'Đang đọc…');
   try {
     const { serial } = device;
-    if (tab === 'apps') {
+    if (tab === 'apps' && processMode.checked) {
+      const result = await invoke<Process[]>('list_processes', { serial });
+      if (id !== loadId) return;
+      processes = result;
+      renderProcesses();
+    } else if (tab === 'apps') {
       const result = await readApps(serial);
       if (id !== loadId) return;
       apps = result;
@@ -156,7 +179,7 @@ async function loadActive() {
   }
 }
 
-type ToolAction = (serial: string) => Promise<string | void>;
+type ToolAction = (serial: string, update: (message: string) => void) => Promise<string | void>;
 
 function act(tab: ToolTab, progress: string, action: ToolAction) {
   const device = connectedTarget();
@@ -169,7 +192,7 @@ export async function actOnToolDevice({ serial, model }: ToolDevice, progress: s
   if (activeTab) updateControls(activeTab);
   toolBusyChanges.dispatchEvent(new CustomEvent('change', { detail: serial }));
   try {
-    await withNotice(progress, () => action(serial), model);
+    await withNotice(progress, (update) => action(serial, update), model);
   } finally {
     busy.delete(serial);
     if (activeTab && target?.serial === serial) void loadActive();
@@ -177,7 +200,7 @@ export async function actOnToolDevice({ serial, model }: ToolDevice, progress: s
   }
 }
 
-function row(title: string, detail: string, actions: RowAction[]) {
+function row(title: string, detail: string, actions: RowAction[], more: RowAction[] = []) {
   const item = document.createElement('li');
   const info = document.createElement('div');
   info.className = 'row-info';
@@ -188,12 +211,23 @@ function row(title: string, detail: string, actions: RowAction[]) {
   info.append(name, description);
   const buttons = document.createElement('div');
   buttons.className = 'actions';
-  for (const [label, run, worksWhileBusy] of actions) {
+  const add = (parent: HTMLElement, [label, run, worksWhileBusy]: RowAction) => {
     const button = document.createElement('button');
     button.textContent = label;
     button.onclick = run;
     if (!worksWhileBusy) button.dataset.deviceAction = '';
-    buttons.append(button);
+    parent.append(button);
+  };
+  for (const action of actions) add(buttons, action);
+  if (more.length) {
+    const { menu, items } = rowMenu(`Thao tác khác cho ${title}`);
+    for (const [label, run, worksWhileBusy] of more) {
+      add(items, [label, () => {
+        menu.open = false;
+        run();
+      }, worksWhileBusy]);
+    }
+    buttons.append(menu);
   }
   item.append(info, buttons);
   return item;
@@ -241,15 +275,17 @@ function renderApps() {
       await invoke(command, { serial, package: app.package });
       return done;
     });
-    const actions: RowAction[] = [
+    const actions: RowAction[] = [['Mở', on('Đang mở app…', 'Đã mở app.', 'launch_app')]];
+    if (app.pids.length > 0) actions.push(['Dừng', on('Đang dừng app…', 'Đã dừng app.', 'stop_app')]);
+    const more: RowAction[] = [
+      ['Xem log', () => requestLog(device, app.package), true],
+      ['Lấy APK', () => act('apps', 'Đang lấy APK…', (serial) => pullApk(serial, app.package))],
       ['Chép tên', () => void withNotice('', async () => {
         await navigator.clipboard.writeText(app.package);
         return `Đã chép ${app.package}`;
       }, device.model), true],
-      ['Mở', on('Đang mở app…', 'Đã mở app.', 'launch_app')],
     ];
-    if (app.pids.length > 0) actions.push(['Dừng', on('Đang dừng app…', 'Đã dừng app.', 'stop_app')]);
-    const item = row(app.package, app.foreground ? `${state} · đang hiển thị` : state, actions);
+    const item = row(app.package, app.foreground ? `${state} · đang hiển thị` : state, actions, more);
     item.classList.toggle('foreground', app.foreground);
     return item;
   }));
@@ -257,12 +293,41 @@ function renderApps() {
   updateControls('apps');
 }
 
+function renderProcesses() {
+  if (activeTab !== 'apps' || !processes || !connectedTarget()) return;
+  const text = filter.value.trim().toLowerCase();
+  const shown = processes.filter(({ pid, user, name }) => `${pid} ${user} ${name}`.toLowerCase().includes(text));
+  $('#apps').replaceChildren(...shown.map(({ pid, user, name }) => row(name, `PID ${pid} · ${user}`, [
+    ['Dừng', () => {
+      // Android restarts when some of its own processes end. Apps run as u0_a123.
+      if (!/^u\d+_/.test(user) && !confirm(`${name} là tiến trình của hệ thống. Dừng nó có thể làm điện thoại khởi động lại. Vẫn dừng?`)) return;
+      act('apps', 'Đang dừng tiến trình…', async (serial) => {
+        await invoke('kill_process', { serial, pid, name });
+        return `Đã dừng ${name}.`;
+      });
+    }],
+  ])));
+  showState('apps', shown.length ? '' : 'Không có tiến trình khớp', !shown.length && filter.value ? 'clear' : undefined);
+  updateControls('apps');
+}
+
+const renderList = () => (processMode.checked ? renderProcesses() : renderApps());
+function changeMode() {
+  const label = processMode.checked ? 'Lọc theo tên, PID hoặc user' : 'Lọc theo package';
+  filter.placeholder = label;
+  filter.setAttribute('aria-label', label);
+  withSystem.closest('label')!.hidden = processMode.checked;
+  if (processMode.checked ? processes : apps) renderList();
+  else void loadActive();
+}
+
 for (const select of targets) select.onchange = () => setToolTarget(select.value);
-filter.oninput = onlyRunning.onchange = $('#app-installed').onchange = withSystem.onchange = renderApps;
+filter.oninput = withSystem.onchange = renderList;
+onlyRunning.onchange = $('#app-installed').onchange = processMode.onchange = changeMode;
 $('#clear-app-filter').onclick = () => {
   filter.value = '';
   filter.focus();
-  renderApps();
+  renderList();
 };
 for (const tab of ['apps', 'frida']) {
   $(`#${tab}-refresh`).onclick = $(`#${tab}-retry`).onclick = () => void loadActive();
@@ -271,5 +336,8 @@ installForm.onsubmit = (event) => {
   event.preventDefault();
   const version = versionInput.value;
   void act('frida', 'Đang tải và cài frida-server, có thể mất vài phút…',
-    (serial) => invoke<string>('frida_install', { serial, version }));
+    (serial, update) => invoke<string>('frida_install', {
+      serial, version,
+      progress: new Channel<number>((percent) => update(percent < 100 ? `Đang tải frida-server… ${percent}%` : 'Đang cài frida-server…')),
+    }));
 };
