@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { withNotice } from './notice.ts';
 import {
-  actOnToolDevice, fridaMatches, isToolBusy, pullApk, readApps, readFrida, requestLog, toolBusyChanges, type ToolDevice,
+  actOnToolDevice, fridaMatches, isToolBusy, pullApk, readAppNames, readApps, readFrida, requestLog, toolBusyChanges, type ToolDevice,
 } from './tools.ts';
 
 const drawer = document.querySelector<HTMLElement>('#drawer')!;
@@ -101,7 +101,11 @@ function updateQuickControls() {
 }
 
 const loadApps = () => void loadSection(appPanel, readApps, renderQuickApp);
-const loadFrida = () => void loadSection(fridaPanel, readFrida, renderQuickFrida);
+const loadFrida = () => void loadSection(fridaPanel, readFrida, (panel, result) => {
+  renderQuickFrida(panel, result, deviceAction, () => {
+    if (quick?.connected) quick.openTool(quick.device.serial, 'frida');
+  });
+});
 function loadQuick() {
   loadApps();
   loadFrida();
@@ -137,6 +141,7 @@ function paragraph(panel: HTMLElement, text: string, kind = '') {
   line.textContent = text;
   if (kind) line.className = kind;
   panel.append(line);
+  return line;
 }
 
 function button(panel: HTMLElement, label: string, action: () => void) {
@@ -167,7 +172,13 @@ function renderQuickApp(panel: HTMLElement, apps: Awaited<ReturnType<typeof read
     return;
   }
   const { package: name, pids } = app;
-  paragraph(panel, `${name} · ${pids.length ? `PID ${pids.join(', ')}` : 'Chưa rõ PID'}`);
+  const detail = `${name} · ${pids.length ? `PID ${pids.join(', ')}` : 'Chưa rõ PID'}`;
+  const line = paragraph(panel, detail);
+  const context = quick!;
+  void readAppNames(context.device).then((names) => {
+    const label = names?.get(name);
+    if (label && quick === context && line.parentElement === panel) line.textContent = `${label} · ${detail}`;
+  });
   const group = actions(panel);
   deviceAction(group, 'Dừng', 'Đang dừng app…', async (serial) => {
     await invoke('stop_app', { serial, package: name });
@@ -186,12 +197,15 @@ function renderQuickApp(panel: HTMLElement, apps: Awaited<ReturnType<typeof read
   deviceAction(group, 'Lấy APK', 'Đang lấy APK…', (serial) => pullApk(serial, name));
 }
 
-function renderQuickFrida(panel: HTMLElement, [{ installed, running }, version]: Awaited<ReturnType<typeof readFrida>>) {
+export function renderQuickFrida(
+  panel: HTMLElement, [{ installed, running }, version]: Awaited<ReturnType<typeof readFrida>>,
+  runAction: typeof deviceAction, openFrida: () => void,
+) {
   if (running.length) {
     for (const { name, pid } of running) {
       paragraph(panel, `${name} · PID ${pid}`);
       if (version && !fridaMatches(name, version)) paragraph(panel, `Lệch phiên bản Frida trên máy tính (${version}).`, 'warn');
-      deviceAction(panel, 'Dừng', 'Đang dừng frida-server…', async (serial) => {
+      runAction(panel, 'Dừng', 'Đang dừng frida-server…', async (serial) => {
         await invoke('frida_kill', { serial, pid });
         return 'Đã dừng frida-server.';
       });
@@ -201,14 +215,15 @@ function renderQuickFrida(panel: HTMLElement, [{ installed, running }, version]:
   const file = version && installed.find((name) => fridaMatches(name, version));
   if (file) {
     paragraph(panel, file);
-    deviceAction(panel, 'Chạy', 'Đang chạy frida-server…', async (serial) => {
+    runAction(panel, 'Chạy', 'Đang chạy frida-server…', async (serial) => {
       await invoke('frida_start', { serial, file });
       return 'frida-server đang chạy.';
     });
   } else {
     paragraph(panel, version
-      ? `Chưa cài frida-server khớp phiên bản ${version}. Mở tab Frida để cài.`
-      : 'Không tìm thấy lệnh Frida trên máy tính. Mở tab Frida để xem các bản đã cài.');
+      ? `Chưa cài frida-server khớp phiên bản ${version}.`
+      : 'Không tìm thấy lệnh Frida trên máy tính.');
+    button(panel, 'Mở mục Frida', openFrida);
   }
 }
 

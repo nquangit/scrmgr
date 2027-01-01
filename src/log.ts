@@ -1,7 +1,7 @@
 import { runAdb } from './adb.ts';
 import { LogParser, matches, type Level, type LogLine } from './logcat.ts';
 import { reportError } from './notice.ts';
-import { connectedTarget, readApps, type ToolDevice } from './tools.ts';
+import { connectedTarget, readAppNames, readApps, rememberedTarget, stateForTarget, targetChanges, type ToolDevice } from './tools.ts';
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 const output = $('#log-output');
@@ -14,12 +14,18 @@ const text = $<HTMLInputElement>('#log-filter');
 /** Rendering every kept line would make each filter change slow. */
 const SHOWN = 2000;
 
-let log = new LogParser();
-let device: ToolDevice | undefined;
-let running: { stop(): Promise<void>; done: Promise<void> } | undefined;
+function logState() {
+  return {
+    log: new LogParser(), running: undefined as { stop(): Promise<void>; done: Promise<void> } | undefined,
+    package: '', options: [] as HTMLOptionElement[], follow: true, scrollTop: 0, dirty: false,
+  };
+}
+
+const states = new Map<string, { device: ToolDevice; state: ReturnType<typeof logState> }>();
+const empty = logState();
+let state = empty;
 let waiting: LogLine[] = [];
 let frame = 0;
-let follow = true;
 
 const filter = () => ({ level: level.value as Level, package: packageInput.value.trim(), text: text.value.trim() });
 
@@ -33,107 +39,165 @@ function elements(lines: LogLine[]) {
 }
 
 function updateStatus(shown = output.childElementCount) {
+  const device = rememberedTarget();
+  const { running, log } = state;
   status.textContent = device
     ? `${running ? 'Đang ghi log' : 'Log'} của ${device.model} · ${shown} dòng khớp trong ${log.lines.length} dòng đã giữ`
     : 'Chọn thiết bị rồi bấm Bắt đầu.';
+  toggle.textContent = running ? 'Dừng' : 'Bắt đầu';
+  toggle.classList.toggle('primary', !running);
+  toggle.disabled = !running && !connectedTarget();
 }
 
-function render() {
+function render(resetScroll = false) {
   waiting = [];
+  if (resetScroll) state.follow = true;
+  if (!output.clientHeight) {
+    state.dirty = true;
+    updateStatus();
+    return;
+  }
+  state.dirty = false;
   const current = filter();
-  const shown = log.lines.filter((line) => matches(line, current));
+  const shown = state.log.lines.filter((line) => matches(line, current));
   output.replaceChildren(...elements(shown.slice(-SHOWN)));
-  follow = true;
   restoreLogScroll();
   updateStatus();
 }
 
-/** A hidden tab loses its scroll position. */
 export function restoreLogScroll() {
-  if (follow) output.scrollTop = output.scrollHeight;
+  if (!output.clientHeight) return;
+  if (state.dirty) render();
+  else output.scrollTop = state.follow ? output.scrollHeight : state.scrollTop;
 }
-output.onscroll = () => {
-  if (output.clientHeight) follow = output.scrollHeight - output.scrollTop - output.clientHeight < 30;
-};
+
+function saveScroll() {
+  if (!output.clientHeight || state.dirty) return;
+  state.scrollTop = output.scrollTop;
+  state.follow = output.scrollHeight - state.scrollTop - output.clientHeight < 30;
+}
+output.onscroll = saveScroll;
 
 function append() {
   frame = 0;
+  if (state.dirty || !waiting.length) return;
+  if (!output.clientHeight) {
+    state.dirty = true;
+    waiting = [];
+    return;
+  }
   const current = filter();
   output.append(...elements(waiting.filter((line) => matches(line, current)).slice(-SHOWN)));
   waiting = [];
   while (output.childElementCount > SHOWN) output.firstElementChild!.remove();
-  restoreLogScroll();
-  updateStatus();
-}
-
-function setRunning(run?: typeof running) {
-  running = run;
-  toggle.textContent = run ? 'Dừng' : 'Bắt đầu';
-  toggle.classList.toggle('primary', !run);
+  if (state.follow) restoreLogScroll();
   updateStatus();
 }
 
 async function stop() {
-  const run = running;
+  const run = state.running;
   if (!run) return;
   await run.stop();
   await run.done;
 }
 
-async function start(target: ToolDevice) {
-  await stop();
-  device = target;
-  const current = (log = new LogParser());
-  render();
+function start(target: ToolDevice) {
+  const selected = state;
+  const current = (selected.log = new LogParser());
+  selected.options = [];
+  packages.replaceChildren();
+  render(true);
   const { serial, model } = target;
   const command = runAdb(serial, 'logcat -v threadtime -T 500', (chunk) => {
     const lines = current.push(chunk);
-    if (log !== current) return;
+    if (selected.log !== current) return;
+    if (selected !== state || !output.clientHeight) {
+      selected.dirty = true;
+      return;
+    }
+    if (selected.dirty) {
+      render();
+      return;
+    }
     waiting.push(...lines);
     frame ||= requestAnimationFrame(append);
   });
   // Processes that were already running are not named in the log.
   readApps(serial).then((apps) => {
+    if (selected.log !== current) return;
     current.setProcesses(apps);
-    if (log !== current) return;
-    packages.replaceChildren(...apps.map((app) => new Option('', app.package)));
-    render();
+    const options = apps.map((app) => new Option('', app.package));
+    selected.options = options;
+    selected.dirty = true;
+    if (selected === state) {
+      packages.replaceChildren(...options);
+      render();
+    }
+    void readAppNames(target).then((names) => {
+      if (selected.log !== current || !names) return;
+      for (const option of options) option.label = names.get(option.value) ?? '';
+    });
   }, (error) => reportError(`Không đọc được tên app cho log: ${error}`, model));
   const run = {
     stop: command.stop,
     done: command.done.then(
       (code) => { if (code !== null) reportError(`logcat đã dừng với mã thoát ${code}`, model); },
       (error) => reportError(String(error), model),
-    ).then(() => { if (running === run) setRunning(); }),
+    ).then(() => {
+      selected.running = undefined;
+      if (selected === state) updateStatus();
+    }),
   };
-  setRunning(run);
+  selected.running = run;
+  updateStatus();
 }
 
-/** Opens the log of one app, keeping what was already recorded for the same device. */
-export function followApp(target: ToolDevice, name: string) {
-  packageInput.value = name;
-  if (running && device?.serial === target.serial) render();
-  else void start(target);
+export function followApp(name: string) {
+  state.package = packageInput.value = name;
+  render(true);
+  const target = connectedTarget();
+  if (target && !state.running) start(target);
 }
 
 toggle.onclick = () => {
-  if (running) return void stop().catch((error) => reportError(String(error)));
+  if (state.running) return void stop().catch((error) => reportError(String(error)));
   const target = connectedTarget();
-  if (target) void start(target);
-  else reportError('Chưa có thiết bị sẵn sàng');
+  if (target) start(target);
 };
-packageInput.oninput = level.onchange = text.oninput = render;
+packageInput.oninput = () => {
+  state.package = packageInput.value;
+  render(true);
+};
+level.onchange = text.oninput = () => {
+  for (const { state: item } of states.values()) {
+    item.dirty = true;
+    item.follow = true;
+  }
+  render(true);
+};
 $('#log-clear').onclick = () => {
-  log.lines = [];
-  render();
+  state.log.lines = [];
+  render(true);
 };
 $('#log-save').onclick = () => {
   const current = filter();
-  const lines = log.lines.filter((line) => matches(line, current)).map((line) => line.text);
+  const lines = state.log.lines.filter((line) => matches(line, current)).map((line) => line.text);
   const link = document.createElement('a');
   link.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/plain' }));
   link.download = `log-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.txt`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
 };
+targetChanges.addEventListener('change', () => {
+  const next = stateForTarget(states, logState) ?? empty;
+  if (next === state) {
+    updateStatus();
+    return;
+  }
+  saveScroll();
+  state = next;
+  packageInput.value = state.package;
+  packages.replaceChildren(...state.options);
+  render();
+});
 updateStatus();

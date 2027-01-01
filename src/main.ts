@@ -3,14 +3,19 @@ import { BORDER, CONTROLS, GAP, HEADER, chromeWidth, fitScreenRows, fitScreens }
 import { openScreen, qualities, type Screen } from './screen.ts';
 import { config, save } from './store.ts';
 import { addActivity, reportError, reportPoll, showActionNotice, showForgetNotice, withNotice } from './notice.ts';
-import { logRequests, setToolDevices, setToolTarget, showToolTab } from './tools.ts';
-import { closeDrawer, escapeDrawer, openDeviceDrawer, setDrawerDevices } from './drawer.ts';
+import {
+  actOnToolDevice, connectedTarget, fridaSectionChanges, isProjectSection, isToolBusy, logRequests, projectRequests,
+  readFrida, rememberedTarget, selectFridaSection, setToolDevices, setToolTarget, showToolTab, targetChanges, toolBusyChanges,
+  type ToolDevice,
+} from './tools.ts';
+import { closeDrawer, escapeDrawer, openDeviceDrawer, renderQuickFrida, setDrawerDevices } from './drawer.ts';
 import { restoreAdbScroll } from './console.ts';
 import { listenForApks } from './install.ts';
-import { rowMenu } from './menu.ts';
 import { Broadcast } from './broadcast.ts';
-import { mergeConnections, type Device, type MergedDevice } from './devices.ts';
+import { deviceSerials, mergeConnections, type Device, type MergedDevice } from './devices.ts';
 import { followApp, restoreLogScroll } from './log.ts';
+import { setupRunPage } from './run.ts';
+import { pickCaFile, readCaFile, setupBulk } from './bulk.ts';
 
 const SAVED = 'saved';
 const stateLabels = new Map([
@@ -20,13 +25,26 @@ const stateLabels = new Map([
 ]);
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const stage = $('#screen-stage');
+const projectSlot = $('#project-screen-slot');
+const screensTab = $('#tab-screens');
+const devicePage = $('#tab-device');
+const devicePanels = $('#device-panels');
+const deviceSlot = $('#device-screen-slot');
+const screenToggle = $<HTMLButtonElement>('#device-screen-toggle');
+const hiddenPins = new Set<string>();
+const main = $('main');
 const grid = $('#screens');
 const choices = $('#screen-choices');
 const badge = $('#screen-count');
-const tabs = ['screens', 'devices', 'apps', 'frida', 'log', 'adb'] as const;
+const tabs = ['screens', 'devices', 'frida', 'log', 'adb'] as const;
+const deviceTabs = ['overview', 'apps', 'frida', 'log', 'adb'] as const;
 type Tab = (typeof tabs)[number];
-let activeTab: Tab = 'devices';
+type DeviceTab = (typeof deviceTabs)[number];
+let activeTab: Tab | 'device' = 'devices';
+let deviceTab: DeviceTab = 'overview';
 let current: string | undefined;
+let projectCurrent: string | undefined;
 let zoomed = false;
 let autoSingle = false;
 let renderedChoices = '';
@@ -48,29 +66,86 @@ const proxyReads = new Map<string, symbol>();
 let rendered = '';
 let refreshQueue = Promise.resolve();
 
-function showTab(tab: Tab) {
-  if (tab === activeTab) return;
+function movePanel(panel: HTMLElement, parent: HTMLElement) {
+  // A state-preserving move keeps the canvas's pointer capture across tabs.
+  if (panel.parentElement === parent) return;
+  if (parent.moveBefore) parent.moveBefore(panel, null);
+  else parent.append(panel);
+}
+
+const activePanel = () => activeTab === 'device' ? deviceTab : activeTab;
+const viewingOverview = () => activeTab === 'device' && deviceTab === 'overview';
+const viewingProject = () => activePanel() === 'frida' && isProjectSection();
+
+function updateStage() {
+  if (viewingProject()) {
+    movePanel(stage, projectSlot);
+    $('#frida-refresh').before(broadcastButton);
+  } else if (activeTab === 'device') {
+    movePanel(stage, deviceSlot);
+  } else if (activeTab === 'screens') {
+    movePanel(stage, screensTab);
+    $('#tab-screens h1').after(broadcastButton);
+  }
+  layout();
+}
+
+function showTab(tab: Tab | 'device', section = deviceTab) {
+  if (tab === activeTab && (tab !== 'device' || section === deviceTab)) return;
+  const returning = tab === 'devices' && activeTab === 'device' ? rememberedTarget()?.serial : undefined;
+  const wasOverview = viewingOverview();
   closeMenus();
   closeDrawer();
   activeTab = tab;
+  deviceTab = section;
+  const panel = activePanel();
+  devicePage.hidden = tab !== 'device';
   for (const name of tabs) {
-    const button = $<HTMLButtonElement>(`[data-tab="${name}"]`);
-    const current = name === tab;
-    $(`#tab-${name}`).hidden = !current;
-    if (current) button.setAttribute('aria-current', 'page');
+    if (name === panel && tab !== 'device') movePanel($(`#tab-${name}`), main);
+    $(`#tab-${name}`).hidden = name !== panel;
+    const button = $(`[data-tab="${name}"]`);
+    if (name === (tab === 'device' ? 'devices' : tab)) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
-  $(`[data-tab="${tab}"]`).focus({ preventScroll: true });
-  layout();
-  if (tab === 'adb') restoreAdbScroll();
-  if (tab === 'log') restoreLogScroll();
+  for (const name of deviceTabs) {
+    const button = $(`[data-device-tab="${name}"]`);
+    if (name === section) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  if (tab === 'device') {
+    if (section !== 'overview' && section !== 'apps') movePanel($(`#tab-${section}`), devicePanels);
+    $(`#tab-overview`).hidden = section !== 'overview';
+    $(`#tab-apps`).hidden = section !== 'apps';
+    $(`[data-device-tab="${section}"]`).focus({ preventScroll: true });
+    renderDevicePage();
+  } else {
+    if (!returning || !focusDeviceControl([returning])) $(`[data-tab="${tab}"]`).focus({ preventScroll: true });
+  }
+  if (wasOverview && !viewingOverview()) overviewFridaRequest = undefined;
+  if (!wasOverview && viewingOverview()) void loadOverviewFrida();
+  project.setActive(viewingProject(), tab === 'device');
+  updateStage();
+  if (panel === 'adb') restoreAdbScroll();
+  if (panel === 'log') restoreLogScroll();
   if (tab === 'devices') for (const serial of proxyReads.keys()) void readProxy(serial);
-  showToolTab(tab === 'apps' || tab === 'frida' ? tab : undefined);
+  showToolTab(panel === 'apps' || panel === 'frida' ? panel : undefined);
+}
+
+function openDevicePage(serial: string, section: DeviceTab) {
+  const device = devices.find((device) => device.state === 'device' && deviceSerials(device).includes(serial));
+  if (!device && rememberedTarget()?.serial !== serial) return false;
+  setToolTarget(device?.serial ?? serial);
+  if (activeTab === 'device' && section === deviceTab) {
+    closeMenus();
+    closeDrawer();
+    $(`[data-device-tab="${section}"]`).focus({ preventScroll: true });
+  } else showTab('device', section);
+  return true;
 }
 
 function openTool(serial: string, tab: 'apps' | 'frida') {
-  setToolTarget(devices.find((d) => d.others?.some((other) => other.serial === serial))?.serial ?? serial);
-  showTab(tab);
+  if (tab === 'frida') selectFridaSection('server');
+  openDevicePage(serial, tab);
 }
 
 function closeMenus(target?: EventTarget | null, restoreFocus = false) {
@@ -84,44 +159,62 @@ function closeMenus(target?: EventTarget | null, restoreFocus = false) {
   return closed;
 }
 
-async function onDevice(device: Device, progress: string, done: string | (() => string), action: () => Promise<unknown>) {
-  if (busy.has(device.serial)) return;
-  busy.add(device.serial);
-  const quality = screens.get(device.serial)?.element.querySelector('select');
-  if (quality) quality.disabled = true;
-  render();
-  await withNotice(progress, async () => {
+async function withDeviceLock(serials: readonly string[], action: () => Promise<void>) {
+  if (serials.some((serial) => busy.has(serial))) return false;
+  for (const serial of serials) busy.add(serial);
+  try {
+    for (const serial of serials) {
+      const quality = screens.get(serial)?.element.querySelector('select');
+      if (quality) quality.disabled = true;
+    }
+    render();
     await action();
-    return typeof done === 'string' ? done : done();
-  }, device.model);
-  await refresh();
-  busy.delete(device.serial);
-  const currentQuality = screens.get(device.serial)?.element.querySelector('select');
-  if (currentQuality) currentQuality.disabled = false;
-  render();
+  } finally {
+    try {
+      await refresh();
+    } finally {
+      for (const serial of serials) {
+        busy.delete(serial);
+        const quality = screens.get(serial)?.element.querySelector('select');
+        if (quality) quality.disabled = false;
+      }
+      render();
+    }
+  }
+  return true;
 }
 
-/** Installs the CA in `file`, or the one Burp serves. */
-async function installCa(device: Device, file?: File) {
+async function onDevice<T>(device: Device, progress: string, done: string | ((result: T) => string) | undefined, action: () => Promise<T>) {
+  await withDeviceLock([device.serial], async () => {
+    await withNotice(progress, async () => {
+      const result = await action();
+      return typeof done === 'function' ? done(result) : done ?? (typeof result === 'string' ? result : undefined);
+    }, device.model);
+  });
+}
+
+async function installCa(serial: string, address: string, file?: number[]) {
+  const needsReboot = await invoke<boolean>('install_ca', { serial, address, file });
+  const message = needsReboot
+    ? 'Đã chép CA vào kho chứng chỉ người dùng. CA có hiệu lực sau khi khởi động lại điện thoại.'
+    : 'CA này đã có trong kho chứng chỉ người dùng. Nếu app vẫn chưa tin, hãy khởi động lại điện thoại.';
+  return { needsReboot, message };
+}
+
+async function rebootDevice(serial: string) {
+  await invoke('reboot_device', { serial });
+  return 'Điện thoại đang khởi động lại.';
+}
+
+async function installDeviceCa(device: Device, address: string, file?: File) {
   const { serial, model } = device;
   let installed = false;
-  await onDevice(device, 'Đang cài CA…', () => installed
-    ? 'Đã chép CA vào kho chứng chỉ người dùng. CA có hiệu lực sau khi khởi động lại điện thoại.'
-    : 'CA này đã có trong kho chứng chỉ người dùng. Nếu app vẫn chưa tin, hãy khởi động lại điện thoại.', async () => {
-    // A certificate is far smaller than this, and a cut file is refused.
-    const bytes = file && [...new Uint8Array(await file.slice(0, 1 << 16).arrayBuffer())];
-    installed = await invoke<boolean>('install_ca', { serial, address: config.proxy, file: bytes });
-  });
+  await onDevice(device, 'Đang cài CA…', ({ needsReboot, message }) => {
+    installed = needsReboot;
+    return message;
+  }, async () => installCa(serial, address, file && await readCaFile(file)));
   if (!installed || !confirm(`Khởi động lại ${model} ngay để CA có hiệu lực?`)) return;
-  await onDevice(device, 'Đang khởi động lại điện thoại…', 'Điện thoại đang khởi động lại.', () => invoke('reboot_device', { serial }));
-}
-
-function pickCa(device: Device) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.der,.cer,.crt,.pem';
-  input.onchange = () => void installCa(device, input.files![0]);
-  input.click();
+  await onDevice(device, 'Đang khởi động lại điện thoại…', undefined, () => rebootDevice(serial));
 }
 
 function screenshot(device: Device) {
@@ -145,10 +238,11 @@ async function open(device: Device, replaced?: Screen) {
       openDeviceDrawer(trigger, device, openTool, fallback);
     },
     onInput(message) {
-      broadcast.send(message, [...screens.values()].filter((other) => other !== screen));
+      const peers = [...screens].filter(([key, other]) => other !== screen && belongsToStage(key)).map(([, other]) => other);
+      broadcast.send(message, peers);
     },
     onZoom() {
-      current = serial;
+      selectScreen(serial);
       zoomed = !zoomed;
       layout();
     },
@@ -184,17 +278,50 @@ async function open(device: Device, replaced?: Screen) {
   } else {
     grid.append(screen.element);
   }
-  if (!replaced && (zoomed || autoSingle)) current = serial;
+  if (!replaced && (zoomed || autoSingle) && belongsToStage(serial)) selectScreen(serial);
   replaced?.setVisible(false);
   replaced?.close();
   layout();
 }
 
-function screenElements() {
-  return [...grid.querySelectorAll<HTMLElement>('.screen')];
+async function openDeviceScreen(device: MergedDevice) {
+  const group = devices.find((item) => item.serial === device.serial || item.others?.some(({ serial }) => serial === device.serial)) ?? device;
+  const connections = [group, ...(group.others ?? [])];
+  const shown = connections.find(({ serial }) => screens.has(serial));
+  if (shown) return shown.serial;
+  if (connections.some(({ serial }) => busy.has(serial))) {
+    reportError('Chưa mở được màn hình vì thiết bị đang bận.', device.model);
+    return;
+  }
+  await onDevice(device, 'Đang mở màn hình…', '', () => open(device));
+  if (screens.has(device.serial)) return device.serial;
 }
 
-function renderChoices(elements: HTMLElement[]) {
+const stageInProject = () => stage.parentElement === projectSlot;
+const stagePinned = () => stage.parentElement === deviceSlot;
+const deviceBusy = (device: MergedDevice) => deviceSerials(device).some((serial) => busy.has(serial));
+const pinnedScreen = () => {
+  const device = connectedTarget();
+  return device && deviceSerials(device).find((serial) => screens.has(serial));
+};
+const pinHidden = (device: MergedDevice) => deviceSerials(device).some((serial) => hiddenPins.has(serial));
+
+function belongsToStage(serial: string) {
+  if (stagePinned()) return !deviceSlot.hidden && pinnedScreen() === serial;
+  if (stageInProject()) return viewingProject() && project.includes(serial);
+  return activeTab === 'screens';
+}
+
+function selectScreen(serial: string | undefined) {
+  if (stageInProject()) projectCurrent = serial;
+  else if (!stagePinned()) current = serial;
+}
+
+function screenElements() {
+  return [...grid.querySelectorAll<HTMLElement>('.screen')].filter((element) => belongsToStage(element.dataset.serial!));
+}
+
+function renderChoices(elements: HTMLElement[], selected: string | undefined) {
   const names = elements.map((element) => element.getAttribute('aria-label')!);
   const entries = elements.map((element, i) => {
     const serial = element.dataset.serial!;
@@ -210,37 +337,62 @@ function renderChoices(elements: HTMLElement[]) {
       button.textContent = label;
       button.dataset.serial = serial;
       button.onclick = () => {
-        current = serial;
+        selectScreen(serial);
         layout();
       };
       return button;
     }));
   }
   for (const choice of choices.querySelectorAll('button')) {
-    choice.setAttribute('aria-pressed', String(choice.dataset.serial === current));
+    choice.setAttribute('aria-pressed', String(choice.dataset.serial === selected));
   }
 }
 
 function layout() {
-  $('#no-screens').hidden = screens.size > 0;
   badge.textContent = String(screens.size);
   badge.hidden = screens.size === 0;
+  const device = connectedTarget();
+  const pinAvailable = activeTab === 'device' && !viewingProject() && device;
+  const hasScreen = Boolean(pinnedScreen());
+  const pinned = pinAvailable && hasScreen && !pinHidden(pinAvailable);
+  deviceSlot.hidden = !pinned;
+  screenToggle.hidden = !pinAvailable;
+  screenToggle.disabled = !hasScreen && Boolean(device && deviceBusy(device));
+  screenToggle.textContent = pinned ? 'Ẩn màn hình' : hasScreen ? 'Hiện màn hình' : 'Mở màn hình';
   const elements = screenElements();
-  if (!current || !screens.has(current)) current = elements[0]?.dataset.serial;
-  if (elements.length < 2) zoomed = broadcast.enabled = false;
-  broadcastButton.hidden = elements.length < 2;
+  const inProject = stageInProject();
+  const empty = $('#no-screens');
+  empty.hidden = elements.length > 0;
+  empty.querySelector('p')!.textContent = inProject ? 'Màn hình của máy đã chọn mở ở đây khi bấm Chạy.'
+    : 'Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.';
+  empty.querySelector('button')!.hidden = inProject;
+  if (screens.size < 2) zoomed = broadcast.enabled = false;
+  const width = grid.clientWidth;
+  const height = grid.clientHeight;
+  broadcastButton.hidden = elements.length < 2 || !width || !height;
   broadcastButton.textContent = broadcast.enabled ? `Đồng loạt: ${elements.length} máy` : 'Đồng loạt';
   broadcastButton.setAttribute('aria-pressed', String(broadcast.enabled));
-  grid.classList.toggle('broadcast', broadcast.enabled);
-  const width = grid.offsetWidth;
-  const height = grid.offsetHeight;
+  grid.classList.toggle('broadcast', broadcast.enabled && elements.length > 1);
+  for (const [serial, screen] of screens) {
+    if (!belongsToStage(serial)) {
+      screen.element.hidden = true;
+      screen.setVisible(false);
+    }
+  }
   if (!width || !height) {
     for (const screen of screens.values()) screen.setVisible(false);
     return;
   }
 
+  let selected = inProject ? projectCurrent : current;
+  if (!elements.some((element) => element.dataset.serial === selected)) {
+    selected = elements[0]?.dataset.serial;
+    selectScreen(selected);
+  }
+
   const side = innerHeight < 600;
-  const columns = config.layout === 'row' ? elements.length : /^[1-4]$/.test(config.layout) ? Number(config.layout) : undefined;
+  const columns = inProject || stagePinned() ? undefined : config.layout === 'row' ? elements.length
+    : /^[1-4]$/.test(config.layout) ? Number(config.layout) : undefined;
   const ratios = elements.map((element) => screens.get(element.dataset.serial!)!.ratio);
   const availableWidth = width - 2 * GAP;
   // Keep the automatic threshold independent of the device picker.
@@ -248,28 +400,24 @@ function layout() {
   autoSingle = columns === undefined && elements.length > 1 && rows.some((row) => row.some(([w]) => w < 150));
   const single = zoomed || autoSingle;
   choices.hidden = !single || elements.length < 2;
-  if (!choices.hidden) renderChoices(elements);
-  const selected = single && current ? screens.get(current) : undefined;
-  const singleSize = selected && fitScreens([selected.ratio], availableWidth, grid.offsetHeight - 2 * GAP, side)[0];
+  if (!choices.hidden) renderChoices(elements, selected);
+  const selectedScreen = single && selected ? screens.get(selected) : undefined;
+  const singleSize = selectedScreen && fitScreens([selectedScreen.ratio], availableWidth, grid.clientHeight - 2 * GAP, side)[0];
 
   closeMenus();
-  const focused = document.activeElement;
-  const containers = [...grid.querySelectorAll<HTMLElement>('.screen-row')];
+  // Place the rows without moving screens past sessions excluded from the Project view.
   let index = 0;
   for (const [rowIndex, row] of rows.entries()) {
-    let container = containers[rowIndex];
-    if (!container) {
-      container = document.createElement('div');
-      container.className = 'screen-row';
-      grid.append(container);
-    }
-    for (const [column, size] of row.entries()) {
+    const outerWidth = (w: number) => Math.max(w, 150) + chromeWidth(side);
+    const rowWidth = singleSize ? outerWidth(singleSize[0]) : row.reduce((total, [w]) => total + outerWidth(w), GAP * (row.length - 1));
+    let left = Math.max(0, (availableWidth - rowWidth) / 2);
+    for (const size of row) {
       const element = elements[index++];
       const serial = element.dataset.serial!;
       const screen = screens.get(serial)!;
-      const isCurrent = serial === current;
+      const isCurrent = serial === selected;
       element.hidden = single && !isCurrent;
-      screen.setVisible(activeTab === 'screens' && !element.hidden);
+      screen.setVisible(!element.hidden);
       screen.zoomButton.hidden = elements.length < 2 || (autoSingle && !zoomed);
       screen.zoomButton.setAttribute('aria-pressed', String(zoomed && isCurrent));
 
@@ -277,15 +425,13 @@ function layout() {
       const view = element.querySelector<HTMLElement>('.view')!;
       view.style.width = `${w}px`;
       view.style.height = `${h}px`;
-      element.style.width = `${Math.max(w, 150) + chromeWidth(side)}px`;
+      element.style.width = `${outerWidth(w)}px`;
+      element.style.gridRow = String(single ? 1 : rowIndex + 1);
+      element.style.marginInlineStart = `${left}px`;
       element.classList.toggle('side', side);
       element.classList.toggle('compact', !side && w < 260);
-      if (container.children[column] !== element) container.insertBefore(element, container.children[column] ?? null);
+      if (!element.hidden) left += outerWidth(w) + GAP;
     }
-  }
-  for (const container of containers.slice(rows.length)) container.remove();
-  if (focused instanceof HTMLElement && focused !== document.activeElement && focused.closest('.screen:not([hidden])')) {
-    focused.focus({ preventScroll: true });
   }
 }
 
@@ -293,9 +439,12 @@ function render() {
   // A device that is busy would miss a change.
   for (const box of sessionOptions) box.disabled = busy.size > 0;
   // Rebuilding on every poll would drop keyboard focus.
+  renderDevicePage();
   const state = JSON.stringify([devices, [...busy], [...screens.keys()], [...proxies]]);
   if (state === rendered) return;
   rendered = state;
+  const focused = document.activeElement?.closest<HTMLElement>('.device-name, .bulk-select');
+  const previous = focused && bulk.ready.find((device) => device.serial === focused.dataset.serial);
 
   $('#no-devices').hidden = devices.length > 0;
   const groups = {
@@ -303,11 +452,61 @@ function render() {
     issues: devices.filter((d) => d.state !== 'device' && d.state !== SAVED),
     saved: devices.filter((d) => d.state === SAVED),
   };
+  bulk.setDevices(groups.ready);
   for (const [group, items] of Object.entries(groups)) {
     const list = $(`#devices-${group}`);
     list.replaceChildren(...items.map(deviceRow));
-    list.parentElement!.hidden = items.length === 0;
+    if (group !== 'ready') list.parentElement!.hidden = items.length === 0;
   }
+  if (previous) {
+    const checkbox = focused?.matches('.bulk-select') && groups.ready.length >= 2;
+    focusDeviceControl(deviceSerials(previous), checkbox ? '.bulk-select' : '.device-name');
+  }
+}
+
+function focusDeviceControl(serials: string[], selector = '.device-name') {
+  const device = bulk.ready.find(({ serial }) => serial === serials[0])
+    ?? bulk.ready.find((item) => deviceSerials(item).some((serial) => serials.includes(serial)));
+  const control = [...$('#devices-ready').querySelectorAll<HTMLElement>(selector)]
+    .find((element) => element.dataset.serial === device?.serial);
+  control?.focus({ preventScroll: true });
+  return Boolean(control);
+}
+
+function addButton(parent: HTMLElement, text: string, action: () => void) {
+  const button = document.createElement('button');
+  button.textContent = text;
+  button.onclick = action;
+  parent.append(button);
+  return button;
+}
+
+const connectionLabel = ({ wifi, serial }: Device) => `${wifi ? 'Wi-Fi' : 'USB'} · ${serial}`;
+
+function disconnect(device: Device) {
+  return onDevice(device, 'Đang ngắt kết nối…', 'Đã ngắt kết nối.',
+    () => invoke('disconnect_device', { serial: device.serial }));
+}
+
+async function enableProxy(serial: string, address: string) {
+  await invoke('enable_proxy', { serial, address });
+  await readProxy(serial);
+  return /^(127\.0\.0\.1|localhost)(:|$)/.test(address)
+    ? 'Đã bật proxy. Hãy tắt proxy trước khi ngắt kết nối, nếu không điện thoại sẽ mất mạng.' : 'Đã bật proxy.';
+}
+
+async function disableProxy(serial: string) {
+  await invoke('disable_proxy', { serial });
+  await readProxy(serial);
+  return 'Đã tắt proxy.';
+}
+
+function turnOffProxy(device: Device) {
+  return onDevice(device, 'Đang tắt proxy…', undefined, () => disableProxy(device.serial));
+}
+
+function proxyLabel(proxy: { address: string | null; broken: boolean }) {
+  return `Proxy ${proxy.address}${proxy.broken ? ' · mất đường về máy tính, điện thoại có thể không vào được mạng' : ''}`;
 }
 
 function deviceRow(device: MergedDevice) {
@@ -316,10 +515,18 @@ function deviceRow(device: MergedDevice) {
   const item = document.createElement('li');
   const info = document.createElement('div');
   info.className = 'row-info';
-  const name = document.createElement('strong');
-  name.textContent = model;
+  if (state === 'device') {
+    if (bulk.ready.length >= 2) item.prepend(bulk.checkbox(device));
+    const name = addButton(info, model, () => openDevicePage(serial, 'overview'));
+    name.className = 'device-name';
+    name.dataset.serial = serial;
+  } else {
+    const name = document.createElement('strong');
+    name.textContent = model;
+    info.append(name);
+  }
   const detail = document.createElement('small');
-  detail.textContent = all.map((d) => `${d.wifi ? 'Wi-Fi' : 'USB'} · ${d.serial}`).join('\n');
+  detail.textContent = all.map(connectionLabel).join('\n');
   if (state !== 'device') {
     const label = document.createElement('span');
     label.textContent = ` · ${stateLabels.get(state) ?? state}`;
@@ -330,20 +537,17 @@ function deviceRow(device: MergedDevice) {
   if (proxy?.address) {
     const label = document.createElement('span');
     label.className = proxy.broken ? 'warn' : 'accent';
-    label.textContent = `\nProxy ${proxy.address}${proxy.broken ? ' · mất đường về máy tính, điện thoại có thể không vào được mạng' : ''}`;
+    label.textContent = `\n${proxyLabel(proxy)}`;
     detail.append(label);
   }
-  info.append(name, detail);
+  info.append(detail);
   const actions = document.createElement('div');
   actions.className = 'actions';
   item.append(info, actions);
 
-  const button = (text: string, action: () => void, parent = actions) => {
-    const b = document.createElement('button');
-    b.textContent = text;
-    b.disabled = all.some((d) => busy.has(d.serial));
-    b.onclick = action;
-    parent.append(b);
+  const button = (text: string, action: () => void) => {
+    const b = addButton(actions, text, action);
+    b.disabled = deviceBusy(device);
     return b;
   };
 
@@ -372,65 +576,151 @@ function deviceRow(device: MergedDevice) {
     return item;
   }
 
-  const shown = all.find((d) => screens.has(d.serial));
-  const screen = shown && screens.get(shown.serial);
   if (state === 'device') {
-    button('Ứng dụng', () => openTool(serial, 'apps'));
-    button('Frida', () => openTool(serial, 'frida'));
-    if (proxy?.address) button('Tắt proxy', () => onDevice(device, 'Đang tắt proxy…', 'Đã tắt proxy.', async () => {
-      await invoke('disable_proxy', { serial });
-      await readProxy(serial);
-    }));
-    button(screen ? 'Xem màn hình' : 'Mở màn hình', () => {
-      if (shown) {
-        current = shown.serial;
-        showTab('screens');
-      }
-      else void onDevice(device, 'Đang mở màn hình…', '', async () => {
-        await open(device);
-        showTab('screens');
-      });
+    if (proxy?.address) button('Tắt proxy', () => void turnOffProxy(device));
+    button(all.some(({ serial }) => screens.has(serial)) ? 'Xem màn hình' : 'Mở màn hình', async () => {
+      const opened = await openDeviceScreen(device);
+      if (!opened) return;
+      current = opened;
+      showTab('screens');
     }).className = 'primary';
-  }
-  if (screen || wifi || state === 'device') {
-    const { menu, items } = rowMenu(`Thao tác khác cho ${model}`);
-    actions.append(menu);
-    const menuButton = (text: string, action: () => void) => button(text, () => {
-      menu.open = false;
-      action();
-    }, items);
-    if (screen) menuButton('Đóng màn hình', screen.close);
-    if (state === 'device') {
-      const local = /^(127\.0\.0\.1|localhost)(:|$)/.test(config.proxy);
-      menuButton(proxy?.address ? 'Bật lại proxy Burp' : 'Bật proxy Burp', () => onDevice(device, 'Đang bật proxy…',
-        local ? 'Đã bật proxy. Hãy tắt proxy trước khi ngắt kết nối, nếu không điện thoại sẽ mất mạng.' : 'Đã bật proxy.',
-        async () => {
-          await invoke('enable_proxy', { serial, address: config.proxy });
-          await readProxy(serial);
-        }));
-      menuButton('Chụp màn hình', () => screenshot(device));
-      menuButton('Cài CA từ Burp', () => void installCa(device));
-      menuButton('Cài CA từ file…', () => pickCa(device));
-    }
-    const wireless = all.filter((d) => d.wifi);
-    for (const connection of wireless) {
-      const label = others.length ? `Ngắt Wi-Fi ${connection.serial}` : 'Ngắt kết nối';
-      menuButton(label, () => onDevice(connection, 'Đang ngắt kết nối…', 'Đã ngắt kết nối.',
-        () => invoke('disconnect_device', { serial: connection.serial })));
-    }
-    if (!wireless.length && state === 'device') menuButton('Chuyển sang Wi-Fi', () => onDevice(device, 'Đang bật adb qua Wi-Fi…',
-      'Đã kết nối qua Wi-Fi, có thể rút cáp.', () => invoke('enable_wifi', { serial })));
-    // Always offered: disconnecting leaves the port on the phone open to its network.
-    if (state === 'device') menuButton('Tắt adb Wi-Fi trên máy', () => {
-      const cable = wifi ? ' Sau đó phải cắm cáp mới kết nối lại được.' : '';
-      if (!confirm(`Tắt adb qua mạng trên ${model}? Kết nối adb sẽ bị ngắt trong giây lát, kể cả màn hình, Frida và proxy qua cáp.${cable}`)) return;
-      void onDevice(device, 'Đang tắt adb Wi-Fi…', 'Đã tắt adb qua mạng trên điện thoại.', async () => {
-        await invoke('disable_wifi', { serial });
-        await Promise.allSettled(wireless.map((d) => invoke('disconnect_device', { serial: d.serial })));
-      });
-    });
-  }
+  } else if (wifi) button('Ngắt kết nối', () => void disconnect(device));
   return item;
+}
+
+let overviewKey = '';
+let overviewFridaRequest: symbol | undefined;
+let overviewFridaKey = '';
+
+function renderDevicePage() {
+  if (activeTab !== 'device') return;
+  const target = rememberedTarget();
+  const connection = $('#device-connection');
+  const label = target ? connectionLabel(target) : '';
+  if (label !== connection.textContent) connection.title = connection.textContent = label;
+  const device = connectedTarget();
+  screenToggle.disabled = !pinnedScreen() && Boolean(device && deviceBusy(device));
+  if (!viewingOverview()) return;
+  const offline = $('#device-offline');
+  const overview = $('#device-overview');
+  offline.hidden = Boolean(device);
+  overview.hidden = !device;
+  if (!device) {
+    const status = offline.querySelector('p')!;
+    const message = target ? `${target.model} đã ngắt kết nối` : 'Chưa có thiết bị sẵn sàng';
+    if (message !== status.textContent) status.textContent = message;
+    return;
+  }
+  const proxy = proxies.get(device.serial);
+  const screen = pinnedScreen();
+  const key = JSON.stringify([device.serial, device.model, deviceSerials(device), proxy, screen]);
+  if (key !== overviewKey) {
+    overviewKey = key;
+    renderOverview(device, screen);
+  }
+  const locked = deviceBusy(device) || deviceSerials(device).some(isToolBusy);
+  for (const button of overview.querySelectorAll('button')) {
+    button.disabled = locked || Boolean(overviewFridaRequest && button.closest('#device-frida'));
+  }
+}
+
+function renderOverview(device: MergedDevice, screen: string | undefined) {
+  const { serial, model, wifi, others = [] } = device;
+  const links = $('#device-links');
+  const proxyPanel = $('#device-proxy');
+  const actions = $('#device-actions');
+  const all = [device, ...others];
+  const wireless = all.filter((d) => d.wifi);
+  links.replaceChildren(...all.map((link) => {
+    const row = document.createElement('p');
+    row.textContent = connectionLabel(link);
+    if (link.wifi) addButton(row, others.length ? `Ngắt Wi-Fi ${link.serial}` : 'Ngắt kết nối', () => void disconnect(link));
+    return row;
+  }));
+  const linkActions = document.createElement('div');
+  linkActions.className = 'actions';
+  links.append(linkActions);
+  if (!wireless.length) addButton(linkActions, 'Chuyển sang Wi-Fi', () => void onDevice(device, 'Đang bật adb qua Wi-Fi…',
+    'Đã kết nối qua Wi-Fi, có thể rút cáp.', () => invoke('enable_wifi', { serial })));
+  // Disconnecting alone leaves the port open on the phone.
+  addButton(linkActions, 'Tắt adb Wi-Fi trên máy', () => {
+    const cable = wifi ? ' Sau đó phải cắm cáp mới kết nối lại được.' : '';
+    if (!confirm(`Tắt adb qua mạng trên ${model}? Kết nối adb sẽ bị ngắt trong giây lát, kể cả màn hình, Frida và proxy qua cáp.${cable}`)) return;
+    void onDevice(device, 'Đang tắt adb Wi-Fi…', 'Đã tắt adb qua mạng trên điện thoại.', async () => {
+      await invoke('disable_wifi', { serial });
+      await Promise.allSettled(wireless.map((d) => invoke('disconnect_device', { serial: d.serial })));
+    });
+  });
+
+  const proxy = proxies.get(serial);
+  const status = document.createElement('p');
+  status.textContent = proxy?.address ? proxyLabel(proxy) : proxy ? 'Proxy đang tắt.' : 'Chưa rõ trạng thái proxy.';
+  status.classList.toggle('warn', Boolean(proxy?.broken));
+  const proxyActions = document.createElement('div');
+  proxyActions.className = 'actions';
+  proxyPanel.replaceChildren(status, proxyActions);
+  addButton(proxyActions, proxy?.address ? 'Bật lại proxy Burp' : 'Bật proxy Burp', () => {
+    const address = config.proxy;
+    void onDevice(device, 'Đang bật proxy…', undefined, () => enableProxy(serial, address));
+  });
+  if (proxy?.address) addButton(proxyActions, 'Tắt proxy', () => void turnOffProxy(device));
+  addButton(proxyActions, 'Cài CA từ Burp', () => void installDeviceCa(device, config.proxy));
+  addButton(proxyActions, 'Cài CA từ file…', () => {
+    const address = config.proxy;
+    pickCaFile((file) => void installDeviceCa(device, address, file));
+  });
+
+  actions.replaceChildren();
+  addButton(actions, 'Chụp màn hình', () => screenshot(device));
+  if (screen) addButton(actions, 'Đóng màn hình', () => screens.get(screen)?.close());
+  addButton(actions, 'Khởi động lại', () => {
+    if (!confirm(`Khởi động lại ${model}? Màn hình, Frida và kết nối của máy sẽ bị ngắt.`)) return;
+    void onDevice(device, 'Đang khởi động lại điện thoại…', undefined, () => rebootDevice(serial));
+  });
+}
+
+async function loadOverviewFrida() {
+  const device = connectedTarget();
+  const panel = $('#device-frida');
+  if (!device) {
+    overviewFridaRequest = undefined;
+    overviewFridaKey = '';
+    panel.replaceChildren();
+    return;
+  }
+  const request = overviewFridaRequest = Symbol();
+  const { serial } = device;
+  if (panel.dataset.serial !== serial || !overviewFridaKey) {
+    panel.dataset.serial = serial;
+    panel.textContent = 'Đang đọc…';
+    overviewFridaKey = '';
+  }
+  const current = () => viewingOverview() && connectedTarget()?.serial === serial && overviewFridaRequest === request;
+  renderDevicePage();
+  const result = await readFrida(serial).catch((error) => String(error) || 'Không đọc được dữ liệu.');
+  if (!current()) return;
+  overviewFridaRequest = undefined;
+  const key = JSON.stringify(result);
+  if (key === overviewFridaKey) {
+    renderDevicePage();
+    return;
+  }
+  overviewFridaKey = key;
+  const focused = panel.contains(document.activeElement);
+  panel.replaceChildren();
+  if (typeof result === 'string') {
+    const message = document.createElement('p');
+    message.className = 'error';
+    message.textContent = result;
+    panel.append(message);
+    addButton(panel, 'Thử lại', () => void loadOverviewFrida());
+  } else {
+    renderQuickFrida(panel, result, (group, label, progress, action) => {
+      addButton(group, label, () => void actOnToolDevice(device, progress, action));
+    }, () => openTool(serial, 'frida'));
+  }
+  renderDevicePage();
+  if (focused) (panel.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? $('[data-device-tab="overview"]')).focus({ preventScroll: true });
 }
 
 async function readProxy(serial: string) {
@@ -470,7 +760,8 @@ async function readDevices() {
     proxies.delete(serial);
   }
   for (const { serial } of ready) if (!proxyReads.has(serial)) void readProxy(serial);
-  setToolDevices(ready);
+  setToolDevices(ready, connections);
+  project.setDevices(ready);
   setDrawerDevices(connections);
   render();
 }
@@ -565,6 +856,18 @@ proxyInput.onchange = () => {
 };
 
 for (const tab of tabs) $(`[data-tab="${tab}"]`).onclick = () => showTab(tab);
+for (const tab of deviceTabs) $(`[data-device-tab="${tab}"]`).onclick = () => showTab('device', tab);
+screenToggle.onclick = () => {
+  const device = connectedTarget();
+  if (!device) return;
+  const hide = Boolean(pinnedScreen()) && !pinHidden(device);
+  for (const serial of deviceSerials(device)) {
+    if (hide) hiddenPins.add(serial);
+    else hiddenPins.delete(serial);
+  }
+  if (!pinnedScreen()) void openDeviceScreen(device);
+  layout();
+};
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-go-devices]')) {
   button.onclick = () => showTab('devices');
 }
@@ -576,9 +879,18 @@ window.addEventListener('keydown', (event) => {
   }
 }, true);
 window.addEventListener('keydown', (event) => {
-  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || !/^[1-6]$/.test(event.key)) return;
+  if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey || !/^[1-5]$/.test(event.key)) return;
   event.preventDefault();
   showTab(tabs[Number(event.key) - 1]);
+});
+// A reload drops every screen and log, and Tauri sends the calls that were still waiting a second time.
+window.addEventListener('keydown', (event) => {
+  // The browser goes by the key code of R, whatever the keyboard layout.
+  if (event.key === 'F5' || event.key === 'BrowserRefresh' || (event.ctrlKey && !event.altKey && event.keyCode === 82)) event.preventDefault();
+}, true);
+// The menu offers a reload except on text that can be edited or copied.
+window.addEventListener('contextmenu', (event) => {
+  if (getSelection()?.isCollapsed !== false && !(event.target as Element).closest('input, textarea')) event.preventDefault();
 });
 
 for (const [name, value] of Object.entries({ 'screen-gap': GAP, 'screen-border': BORDER, 'screen-header': HEADER, 'screen-controls': CONTROLS })) {
@@ -608,9 +920,33 @@ grid.onpointerup = (event) => {
 };
 
 listenForApks((serial) => connections.find((device) => device.serial === serial));
+const project = setupRunPage(openDeviceScreen, layout);
+const bulk = setupBulk({ withDeviceLock, isDeviceBusy: (serial) => busy.has(serial), enableProxy, disableProxy, installCa, rebootDevice });
+fridaSectionChanges.addEventListener('change', () => {
+  project.setActive(viewingProject(), activeTab === 'device');
+  updateStage();
+});
+projectRequests.addEventListener('open', (event) => {
+  const [device, name] = (event as CustomEvent<[ToolDevice, string]>).detail;
+  if (!openDevicePage(device.serial, 'frida')) return;
+  project.openFor(name);
+  selectFridaSection('project');
+});
 logRequests.addEventListener('open', (event) => {
-  followApp(...(event as CustomEvent<Parameters<typeof followApp>>).detail);
-  showTab('log');
+  const [device, name] = (event as CustomEvent<[ToolDevice, string]>).detail;
+  if (openDevicePage(device.serial, 'log')) followApp(name);
+});
+targetChanges.addEventListener('change', () => {
+  renderDevicePage();
+  if (viewingOverview()) void loadOverviewFrida();
+  if (activeTab === 'device') layout();
+});
+toolBusyChanges.addEventListener('change', (event) => {
+  renderDevicePage();
+  bulk.update();
+  const device = connectedTarget();
+  const { detail: serial } = event as CustomEvent<string>;
+  if (viewingOverview() && device && deviceSerials(device).includes(serial) && !deviceSerials(device).some(isToolBusy)) void loadOverviewFrida();
 });
 broadcastButton.onclick = () => {
   broadcast.enabled = !broadcast.enabled;

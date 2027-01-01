@@ -1,9 +1,12 @@
 //! Downloads, installs, starts and stops frida-server in /data/local/tmp, and runs Frida projects.
 
 use std::{
+    collections::HashMap,
+    fs,
     io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
+    sync::{Arc, LazyLock, Mutex, Weak},
     thread::sleep,
     time::Duration,
 };
@@ -19,6 +22,26 @@ use crate::{
 const DIR: &str = "/data/local/tmp";
 const PREFIX: &str = "frida-server";
 const RELEASES: &str = "https://github.com/frida/frida/releases";
+
+type ServerAsset = (Vec<u8>, bool);
+type Downloads = Mutex<HashMap<String, Weak<ServerAsset>>>;
+static DOWNLOADS: LazyLock<Downloads> = LazyLock::new(Mutex::default);
+
+fn shared_download(
+    downloads: &Downloads,
+    file: &str,
+    load: impl FnOnce() -> Result<ServerAsset, String>,
+) -> Result<Arc<ServerAsset>, String> {
+    // Hold the lock through loading so concurrent installs only download once.
+    let mut assets = downloads.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(asset) = assets.get(file).and_then(Weak::upgrade) {
+        return Ok(asset);
+    }
+    assets.retain(|_, asset| asset.strong_count() > 0);
+    let asset = Arc::new(load()?);
+    assets.insert(file.into(), Arc::downgrade(&asset));
+    Ok(asset)
+}
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Process {
@@ -52,9 +75,15 @@ pub fn status(adb: &Adb, serial: &str) -> Result<Status, String> {
     })
 }
 
-/// Installs `version`, or the latest release when it is empty. Returns a message for the user.
+#[derive(Serialize)]
+pub struct Installed {
+    file: String,
+    message: String,
+}
+
+/// Installs `version`, or the latest release when it is empty.
 /// `progress` receives the percentage downloaded.
-pub fn install(adb: &Adb, serial: &str, version: &str, progress: impl Fn(u8)) -> Result<String, String> {
+pub fn install(adb: &Adb, serial: &str, version: &str, progress: impl Fn(u8)) -> Result<Installed, String> {
     let version = version.trim();
     if !version.is_empty() && !is_version(version) {
         return Err("Phiên bản phải có dạng 17.4.4".into());
@@ -73,21 +102,31 @@ pub fn install(adb: &Adb, serial: &str, version: &str, progress: impl Fn(u8)) ->
     }
     let file = format!("{PREFIX}-{version}-android-{arch}");
     if status(adb, serial)?.installed.contains(&file) {
-        return Ok(format!("{file} đã có sẵn trên thiết bị."));
+        return Ok(Installed { message: format!("{file} đã có sẵn trên thiết bị."), file });
     }
 
-    let (packed, verified) = github::download_asset(RELEASES, &version, &format!("{file}.xz"), progress)?;
-    let mut binary = Vec::new();
-    lzma_rust2::XzReader::new(packed.as_slice(), true)
-        .take(MAX_DOWNLOAD)
-        .read_to_end(&mut binary)
-        .map_err(|e| format!("Không giải nén được: {e}"))?;
-    push(adb, serial, &binary, &file)?;
-    Ok(if verified {
+    let asset = shared_download(&DOWNLOADS, &file, || {
+        let (packed, verified) = github::download_asset(RELEASES, &version, &format!("{file}.xz"), |percent| {
+            if percent < 100 {
+                progress(percent);
+            }
+        })?;
+        let mut binary = Vec::new();
+        lzma_rust2::XzReader::new(packed.as_slice(), true)
+            .take(MAX_DOWNLOAD)
+            .read_to_end(&mut binary)
+            .map_err(|e| format!("Không giải nén được: {e}"))?;
+        Ok((binary, verified))
+    })?;
+    let (binary, verified) = asset.as_ref();
+    progress(100);
+    push(adb, serial, binary, &file)?;
+    let message = if *verified {
         format!("Đã cài {file}, khớp SHA-256.")
     } else {
         format!("Đã cài {file}. GitHub không có SHA-256 của bản này để đối chiếu.")
-    })
+    };
+    Ok(Installed { file, message })
 }
 
 pub fn start(adb: &Adb, serial: &str, file: &str) -> Result<(), String> {
@@ -123,18 +162,65 @@ pub fn kill(adb: &Adb, serial: &str, pid: u32) -> Result<(), String> {
     Err(format!("Tiến trình {pid} vẫn đang chạy"))
 }
 
-/// Opens a terminal with the project's own `npm run dev`, which ends in the Frida prompt.
-/// Attaches to the running app, or restarts it when `attach` is false.
-pub fn run_project(adb: &Adb, serial: &str, package: &str, attach: bool, project: &str) -> Result<(), String> {
-    check_target(serial, package)?;
-    let project = Path::new(project);
-    // A relative path would depend on where the app was started.
-    if !project.is_absolute() || !project.join("package.json").is_file() {
-        return Err(format!("Không có package.json trong {}", project.display()));
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Script {
+    name: String,
+    command: String,
+}
+
+pub fn project_scripts(folder: &str) -> Result<Vec<Script>, String> {
+    let file = project_dir(folder)?.join("package.json");
+    let content = fs::read_to_string(&file).map_err(|e| format!("Không đọc được {}: {e}", file.display()))?;
+    parse_scripts(&content)
+}
+
+fn parse_scripts(content: &str) -> Result<Vec<Script>, String> {
+    let manifest: serde_json::Value = serde_json::from_str(content.strip_prefix('\u{feff}').unwrap_or(content))
+        .map_err(|e| format!("package.json không phải JSON hợp lệ: {e}"))?;
+    let scripts: Vec<_> = manifest["scripts"].as_object().into_iter().flatten().filter_map(|(name, value)| {
+        let command = value.as_str()?;
+        is_script(name).then(|| Script { name: name.clone(), command: command.into() })
+    }).collect();
+    if scripts.is_empty() {
+        return Err("package.json không có script hợp lệ để chạy".into());
     }
+    Ok(scripts)
+}
+
+fn project_dir(project: &str) -> Result<&Path, String> {
+    let path = Path::new(project);
+    if !path.is_absolute() {
+        return Err("Thư mục chứa package.json phải là đường dẫn tuyệt đối".into());
+    }
+    if !path.join("package.json").is_file() {
+        return Err(format!("Không có package.json trong {}", path.display()));
+    }
+    Ok(path)
+}
+
+fn is_script(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b":_-./+@".contains(&b))
+}
+
+fn check_script(script: &str) -> Result<(), String> {
+    is_script(script).then_some(()).ok_or_else(|| format!("Tên script không hợp lệ: {script}"))
+}
+
+/// Opens the project's npm script in a terminal, with the Frida target as arguments.
+/// Attaches to the running app, or restarts it when `attach` is false.
+pub fn run_project(adb: &Adb, serial: &str, package: &str, attach: bool, project: &str, script: &str) -> Result<(), String> {
+    check_target(serial, package)?;
+    check_script(script)?;
+    let project = project_dir(project)?;
     let pid = if attach { Some(main_pid(adb, serial, package)?.to_string()) } else { None };
     let target = pid.as_deref().map_or(["-f", package], |pid| ["-p", pid]);
-    open_terminal(project, &["npm", "run", "dev", "--", "-D", serial, target[0], target[1]])
+    open_terminal(project, &["npm", "run", script, "--", "-D", serial, target[0], target[1]])
+}
+
+pub fn run_script(project: &str, script: &str) -> Result<(), String> {
+    check_script(script)?;
+    open_terminal(project_dir(project)?, &["npm", "run", script])
 }
 
 /// Restarts the app with one of the scripts built from `agents`, in a terminal.
@@ -255,6 +341,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shares_live_downloads_and_retries_after_drop_or_error() {
+        use std::{
+            sync::{Barrier, atomic::{AtomicUsize, Ordering}},
+            thread,
+        };
+
+        let downloads = Mutex::default();
+        let start = Barrier::new(2);
+        let loads = AtomicUsize::new(0);
+        let load = || {
+            loads.fetch_add(1, Ordering::Relaxed);
+            Ok((vec![42], true))
+        };
+        let (first, second) = thread::scope(|scope| {
+            let install = || {
+                start.wait();
+                shared_download(&downloads, "example", load).unwrap()
+            };
+            let first = scope.spawn(install);
+            let second = scope.spawn(install);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(loads.load(Ordering::Relaxed), 1);
+        drop((first, second));
+
+        assert_eq!(
+            shared_download(&downloads, "example", || Err("example failure".into())).unwrap_err(),
+            "example failure",
+        );
+        assert_eq!(*shared_download(&downloads, "example", load).unwrap(), (vec![42], true));
+        assert_eq!(loads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn finds_running_servers() {
         let ps = "  PID ARGS\n  10 /data/local/tmp/frida-server-17.4.4-android-arm64 -D\n\
             \x20 11 su -c /data/local/tmp/frida-server -D\n  12 9 unix:abstract=/frida-18e2\n  13 frida-server\n";
@@ -278,12 +399,25 @@ mod tests {
     #[test]
     fn refuses_what_cmd_would_interpret() {
         let adb = Adb { dir: PathBuf::new(), ids: Default::default() };
-        let project = std::env::temp_dir();
-        let project = project.to_str().unwrap();
-        for (serial, package) in [("a&calc", "com.test"), ("a b", "com.test"), ("a%PATH%", "com.test"), ("a", "com.test&calc")] {
-            let error = run_project(&adb, serial, package, false, project).unwrap_err();
+        for (serial, package) in [("a&calc", "com.example.app"), ("a b", "com.example.app"), ("a%PATH%", "com.example.app"), ("a", "com.example.app&calc")] {
+            let error = run_project(&adb, serial, package, false, "relative", "dev").unwrap_err();
             assert!(!error.contains("package.json"), "{error}");
         }
-        assert!(run_project(&adb, "192.168.0.2:5555", "com.test", false, "relative").unwrap_err().contains("package.json"));
+        for bad in ["a&calc", "a b", "%PATH%", "-x", "", "a\"b", "a|b", "a^b"] {
+            assert!(!is_script(bad), "{bad}");
+            assert!(run_project(&adb, "example", "com.example.app", false, "relative", bad).unwrap_err().contains("Tên script"));
+            assert!(run_script("relative", bad).unwrap_err().contains("Tên script"));
+        }
+        assert!(is_script("a:1_2-3.4/5+6@7"));
+        assert!(run_project(&adb, "example", "com.example.app", false, "relative", "dev").unwrap_err().contains("đường dẫn tuyệt đối"));
+    }
+
+    #[test]
+    fn reads_only_safe_string_scripts_from_the_manifest() {
+        let json = r#"{"scripts":{"dev":"frida","a&calc":"no","build":true}}"#;
+        let scripts = parse_scripts(&format!("\u{feff}{json}")).unwrap();
+        assert_eq!(scripts, [Script { name: "dev".into(), command: "frida".into() }]);
+        assert!(parse_scripts("{bad").unwrap_err().contains("JSON hợp lệ"));
+        assert!(parse_scripts(r#"{"scripts":{"build":false}}"#).unwrap_err().contains("không có script"));
     }
 }

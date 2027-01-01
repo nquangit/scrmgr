@@ -16,10 +16,6 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
         Thiết bị
       </button>
-      <button data-tab="apps" aria-controls="tab-apps">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-        Ứng dụng
-      </button>
       <button data-tab="frida" aria-controls="tab-frida">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/></svg>
         Frida
@@ -46,7 +42,7 @@
       <section class="tab" id="tab-screens" hidden>
         <header class="tab-header">
           <h1>Màn hình</h1>
-          <button id="broadcast" aria-pressed="false" title="Lặp lại thao tác trên mọi máy đang mở" hidden>Đồng loạt</button>
+          <button id="broadcast" aria-pressed="false" title="Lặp lại thao tác trên các màn hình của trang này" hidden>Đồng loạt</button>
           <label class="inline">Bố cục
             <select id="layout">
               <option value="auto">Tự động</option>
@@ -60,11 +56,13 @@
           <label class="inline" title="Điện thoại không tự khoá khi màn hình của nó đang mở ở đây"><input id="keep-awake" type="checkbox" /> Giữ máy thức</label>
           <label class="inline" title="Chép clipboard của điện thoại sang máy tính mỗi khi nó đổi"><input id="clipboard" type="checkbox" /> Nhận clipboard</label>
         </header>
-        <div id="screen-choices" role="group" aria-label="Chọn màn hình" hidden></div>
-        <div id="screens">
-          <div id="no-screens">
-            <p>Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
-            <button class="primary" data-go-devices>Chọn thiết bị</button>
+        <div id="screen-stage">
+          <div id="screen-choices" role="group" aria-label="Chọn màn hình" hidden></div>
+          <div id="screens">
+            <div id="no-screens">
+              <p>Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
+              <button class="primary" data-go-devices>Chọn thiết bị</button>
+            </div>
           </div>
         </div>
       </section>
@@ -81,73 +79,176 @@
               <p>Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc mở Kết nối để dùng Wi-Fi.</p>
               <button data-drawer="connect" aria-controls="drawer" aria-expanded="false">Kết nối</button>
             </div>
-            <section class="device-group" hidden><h2>Sẵn sàng</h2><ul id="devices-ready" class="rows"></ul></section>
+            <section class="device-group" hidden>
+              <h2>Sẵn sàng</h2>
+              <div id="bulk" hidden>
+                <div class="actions">
+                  <label class="inline"><input id="bulk-all" type="checkbox" /> Chọn tất cả</label>
+                  <span id="bulk-selection"></span>
+                </div>
+                <div class="actions">
+                  <button id="bulk-enable" disabled>Bật proxy Burp</button>
+                  <button id="bulk-disable" disabled>Tắt proxy</button>
+                  <button id="bulk-burp-ca" disabled>Cài CA từ Burp</button>
+                  <button id="bulk-file-ca" disabled>Cài CA từ file…</button>
+                  <button id="bulk-apks" disabled>Cài APK…</button>
+                  <button id="bulk-frida" title="Cùng phiên bản với lệnh frida trên máy tính" disabled>Cài và chạy frida-server</button>
+                </div>
+              </div>
+              <div id="bulk-result" hidden>
+                <div class="actions">
+                  <strong id="bulk-title"></strong>
+                  <span id="bulk-summary" role="status"></span>
+                  <button id="bulk-close">Đóng</button>
+                </div>
+                <ul id="bulk-rows" class="rows"></ul>
+                <button id="bulk-reboot" hidden></button>
+              </div>
+              <ul id="devices-ready" class="rows"></ul>
+            </section>
             <section class="device-group" hidden><h2>Cần xử lý</h2><ul id="devices-issues" class="rows"></ul></section>
             <section class="device-group" hidden><h2>Đã nhớ</h2><ul id="devices-saved" class="rows"></ul></section>
           </div>
         </div>
       </section>
 
-      <section class="tab" id="tab-apps" hidden>
+      <section class="tab" id="tab-device" hidden>
         <header class="tab-header">
-          <h1>Ứng dụng</h1>
-          <label class="inline">Thiết bị đích <select id="apps-target"></select></label>
-          <button id="apps-refresh" data-device-action disabled>Làm mới</button>
+          <button data-go-devices>‹ Thiết bị</button>
+          <select id="device-target" aria-label="Đổi thiết bị"></select>
+          <small id="device-connection"></small>
+          <button id="device-screen-toggle" hidden></button>
         </header>
-        <div class="tab-scroll">
-          <div class="content">
-            <div class="app-filters">
-              <input id="app-filter" type="search" placeholder="Lọc theo package" aria-label="Lọc theo package" />
-              <fieldset class="segmented" aria-label="Chế độ danh sách ứng dụng">
-                <label><input id="app-running" name="app-mode" type="radio" checked /><span>Đang chạy</span></label>
-                <label><input id="app-installed" name="app-mode" type="radio" /><span>Đã cài</span></label>
-                <label><input id="app-processes" name="app-mode" type="radio" /><span>Tiến trình</span></label>
-              </fieldset>
-              <label class="inline"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
-            </div>
-            <div id="apps-state" class="list-state">
-              <p role="status"></p>
-              <button data-go-devices hidden>Chọn thiết bị</button>
-              <button id="apps-retry" data-device-action hidden>Thử lại</button>
-              <button id="clear-app-filter" hidden>Xoá bộ lọc</button>
-            </div>
-            <ul id="apps" class="rows"></ul>
+        <nav class="device-nav" aria-label="Mục của thiết bị">
+          <button data-device-tab="overview" aria-controls="tab-overview" aria-current="page">Tổng quan</button>
+          <button data-device-tab="apps" aria-controls="tab-apps">Ứng dụng</button>
+          <button data-device-tab="frida" aria-controls="tab-frida">Frida</button>
+          <button data-device-tab="log" aria-controls="tab-log">Log</button>
+          <button data-device-tab="adb" aria-controls="tab-adb">Lệnh adb</button>
+        </nav>
+        <div class="device-body">
+          <div id="device-panels">
+            <section class="tab-scroll" id="tab-overview">
+              <div id="device-offline" class="content" hidden>
+                <p role="status"></p>
+                <button data-go-devices>Về danh sách thiết bị</button>
+              </div>
+              <div id="device-overview" class="content" hidden>
+                <section><h2>Kết nối</h2><div id="device-links"></div></section>
+                <section><h2>Proxy và CA</h2><div id="device-proxy"></div></section>
+                <section><h2>frida-server</h2><div id="device-frida" aria-live="polite"></div></section>
+                <section><h2>Máy</h2><div id="device-actions" class="actions"></div></section>
+              </div>
+            </section>
+            <section class="tab-scroll" id="tab-apps" hidden>
+              <div class="content">
+                <div class="app-filters">
+                  <input id="app-filter" type="search" placeholder="Lọc theo tên hoặc package" aria-label="Lọc theo tên hoặc package" />
+                  <fieldset class="segmented" aria-label="Chế độ danh sách ứng dụng">
+                    <label><input id="app-running" name="app-mode" type="radio" checked /><span>Đang chạy</span></label>
+                    <label><input id="app-installed" name="app-mode" type="radio" /><span>Đã cài</span></label>
+                    <label><input id="app-processes" name="app-mode" type="radio" /><span>Tiến trình</span></label>
+                  </fieldset>
+                  <label class="inline"><input id="app-system" type="checkbox" /> Cả app hệ thống</label>
+                  <button id="apps-refresh" data-device-action disabled>Làm mới</button>
+                </div>
+                <div id="apps-state" class="list-state">
+                  <p role="status"></p>
+                  <button data-go-devices hidden>Chọn thiết bị</button>
+                  <button id="apps-retry" data-device-action hidden>Thử lại</button>
+                  <button id="clear-app-filter" hidden>Xoá bộ lọc</button>
+                </div>
+                <ul id="apps" class="rows"></ul>
+              </div>
+            </section>
           </div>
+          <div id="device-screen-slot" hidden></div>
         </div>
       </section>
 
       <section class="tab" id="tab-frida" hidden>
         <header class="tab-header">
           <h1>Frida</h1>
-          <label class="inline">Thiết bị đích <select id="frida-target"></select></label>
-          <button id="frida-refresh" data-device-action disabled>Làm mới</button>
+          <fieldset class="segmented" aria-label="Công cụ Frida">
+            <label><input type="radio" name="frida-section" value="project" /><span>Project</span></label>
+            <label><input type="radio" name="frida-section" value="scripts" /><span>Script có sẵn</span></label>
+            <label><input type="radio" name="frida-section" value="server" checked /><span>frida-server</span></label>
+          </fieldset>
+          <label class="inline"><span>Thiết bị đích</span> <select id="frida-target"></select></label>
+          <button id="frida-refresh" disabled>Làm mới</button>
         </header>
-        <div class="tab-scroll">
+        <section id="frida-project" hidden>
+          <div class="project-controls">
+            <div class="project-fields">
+              <section aria-labelledby="project-heading">
+                <h2 id="project-heading">Project</h2>
+                <p id="project-empty">Chưa có project.</p>
+                <select id="project-folder" aria-label="Thư mục project" hidden></select>
+                <div class="actions">
+                  <button id="project-pick">Chọn thư mục…</button>
+                  <button id="project-remove" hidden>Bỏ</button>
+                </div>
+                <p id="project-state" role="status" hidden></p>
+              </section>
+              <section id="project-actions" aria-labelledby="action-heading" hidden>
+                <h2 id="action-heading">Action</h2>
+                <div id="project-scripts" class="actions" role="group" aria-labelledby="action-heading"></div>
+                <label class="inline project-device-toggle"><input id="project-with-device" type="checkbox" /> Chạy với thiết bị và app</label>
+              </section>
+              <section id="project-app" aria-labelledby="project-app-heading" hidden>
+                <h2 id="project-app-heading">App</h2>
+                <input id="project-app-filter" type="search" placeholder="Tìm theo tên hoặc package" aria-label="Tìm theo tên hoặc package" spellcheck="false" />
+                <div id="project-apps" role="group" aria-labelledby="project-app-heading"></div>
+                <fieldset class="segmented" aria-label="Cách mở app">
+                  <label><input type="radio" name="project-mode" checked /><span>Mở lại app</span></label>
+                  <label><input id="project-attach" type="radio" name="project-mode" /><span>Gắn vào app đang chạy</span></label>
+                </fieldset>
+              </section>
+            </div>
+            <footer id="project-run-footer" hidden>
+              <button id="project-run" class="primary" aria-describedby="project-run-state" disabled>Chạy</button>
+              <small id="project-run-state" role="status"></small>
+            </footer>
+          </div>
+          <p id="project-host-only" hidden>Action này chạy trong terminal trên máy tính.</p>
+          <div id="project-device-view" hidden>
+            <div id="project-device-panel">
+              <h2 id="project-devices-heading">Thiết bị</h2>
+              <p id="project-devices-empty" hidden>Chưa có thiết bị sẵn sàng.</p>
+              <div id="project-devices" role="group" aria-labelledby="project-devices-heading"></div>
+              <ul id="project-issues"></ul>
+            </div>
+            <div id="project-screen-slot"></div>
+          </div>
+        </section>
+        <div class="tab-scroll" id="frida-tools">
           <div class="content">
-            <p id="frida-host" hidden></p>
             <div id="frida-state" class="list-state">
               <p role="status"></p>
               <button data-go-devices hidden>Chọn thiết bị</button>
               <button id="frida-retry" data-device-action hidden>Thử lại</button>
             </div>
-            <ul id="frida" class="rows"></ul>
-            <form id="frida-install">
-              <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
-              <button data-device-action disabled>Tải và cài</button>
-            </form>
-            <form id="sms">
-              <h2>SMS giả</h2>
-              <p>Làm điện thoại nhận một tin nhắn, không qua nhà mạng. Cần frida-server đang chạy.</p>
-              <label>Số gửi <input name="from" type="tel" placeholder="+84901234567" pattern="\+?[0-9]{1,20}" title="Chỉ gồm chữ số, có thể bắt đầu bằng +" required /></label>
-              <label>Nội dung, tối đa 70 ký tự <input name="text" maxlength="70" autocomplete="off" required /></label>
-              <button data-device-action disabled>Gửi vào máy</button>
-            </form>
-            <section id="frida-project">
-              <label>Thư mục project TypeScript
-                <input id="project-folder" list="project-folders" placeholder="D:\frida\my-project" spellcheck="false" />
-              </label>
-              <datalist id="project-folders"></datalist>
-              <p>Để chạy, vào tab Ứng dụng, mở menu ⋯ của app rồi chọn “Chạy project Frida”. Project cần có lệnh <code>npm run dev</code>, như project tạo bằng f-kit.</p>
+            <section id="frida-scripts" hidden>
+              <p>Bypass SSL pinning và Bypass root nằm trong menu ⋯ của app, ở mục Ứng dụng trong trang của thiết bị.</p>
+              <form id="sms">
+                <h2>SMS giả</h2>
+                <p>Làm điện thoại nhận một tin nhắn, không qua nhà mạng. Cần frida-server đang chạy.</p>
+                <label>Số gửi <input name="from" type="tel" placeholder="+84901234567" pattern="\+?[0-9]{1,20}" title="Chỉ gồm chữ số, có thể bắt đầu bằng +" required /></label>
+                <label>Nội dung, tối đa 70 ký tự <input name="text" maxlength="70" autocomplete="off" required /></label>
+                <button data-device-action disabled>Gửi vào máy</button>
+              </form>
+            </section>
+            <section id="frida-server">
+              <p id="frida-host" hidden></p>
+              <ul id="frida" class="rows"></ul>
+              <details id="frida-other" hidden>
+                <summary></summary>
+                <ul class="rows"></ul>
+              </details>
+              <form id="frida-install">
+                <label>Phiên bản <input name="version" placeholder="mới nhất" pattern="[0-9]+(\.[0-9]+)*" /></label>
+                <button data-device-action disabled>Tải và cài</button>
+              </form>
             </section>
           </div>
         </div>

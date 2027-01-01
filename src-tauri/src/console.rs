@@ -145,6 +145,10 @@ impl Console {
             .map_err(|e| format!("Không mở được đầu ra adb: {e}"))?;
         {
             let mut running = self.0.lock().unwrap();
+            // Tauri sends a waiting call again when the page reloads, with the same channel.
+            if running.contains_key(&output.id()) {
+                return Err("Lệnh này đang chạy".into());
+            }
             command.stdout(writer).stderr(stderr);
             let child = command
                 .spawn()
@@ -269,15 +273,20 @@ mod tests {
         };
         let console = Arc::new(Console::default());
         let running = console.clone();
+        let replay = Arc::new(Mutex::new(None::<Channel<InvokeResponseBody>>));
+        let repeated = replay.clone();
         let stop = Channel::new(move |message| {
             if let InvokeResponseBody::Json(id) = message {
                 let id: u32 = id.parse().unwrap();
+                let replay = repeated.lock().unwrap().take().unwrap();
+                assert!(running.run(launch("exit"), &replay).is_err());
                 running.stop(id.wrapping_add(1)).unwrap();
                 assert!(!running.0.lock().unwrap()[&id].stopped);
                 running.stop(id).unwrap();
             }
             Ok(())
         });
+        *replay.lock().unwrap() = Some(stop.clone());
         assert_eq!(console.run(launch("wait"), &stop).unwrap(), None);
 
         let bytes = Arc::new(Mutex::new(Vec::new()));

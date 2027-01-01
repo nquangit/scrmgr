@@ -5,11 +5,12 @@ use std::{
     fs::{self, File},
     io::{self, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::Serialize;
 
-use crate::{adb::Adb, frida::as_root};
+use crate::{adb::Adb, frida::as_root, session::SERVER_VERSION};
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct App {
@@ -27,6 +28,51 @@ pub fn list(adb: &Adb, serial: &str) -> Result<Vec<App>, String> {
          dumpsys activity activities | grep ResumedActivity; true",
     )?;
     parse(&out).ok_or_else(|| format!("Không đọc được danh sách app:\n{out}"))
+}
+
+pub fn names(adb: &Adb, serial: &str) -> Result<HashMap<String, String>, String> {
+    static NEXT_JAR: AtomicU64 = AtomicU64::new(0);
+    // The server removes its jar before listing apps.
+    let jar = format!("/data/local/tmp/scrcpy-manager-apps-{}-{}.jar", std::process::id(), NEXT_JAR.fetch_add(1, Ordering::Relaxed));
+    let local = adb.dir.join("scrcpy-server");
+    let result = adb.run(&["-s", serial, "push", &local.to_string_lossy(), &jar]).and_then(|_| {
+        adb.shell(serial, &format!("CLASSPATH={jar} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} list_apps=true 2>&1"))
+    });
+    let cleanup = adb.shell(serial, &format!("rm -f {jar}"));
+    let names = parse_names(&result?)?;
+    cleanup?;
+    Ok(names)
+}
+
+fn parse_names(out: &str) -> Result<HashMap<String, String>, String> {
+    const COLUMN: usize = 30;
+    let mut lines = out.lines();
+    if !lines.any(|line| matches!(line, "[server] List of apps:" | "List of apps:")) {
+        return Err(format!("Không đọc được tên app:\n{out}"));
+    }
+    let indent = " ".repeat(COLUMN + 4);
+    let mut lines = lines.filter(|line| !line.starts_with("[server]")).peekable();
+    let mut names = HashMap::new();
+    while let Some(line) = lines.next() {
+        let Some(label) = line.strip_prefix(" * ").or_else(|| line.strip_prefix(" - ")) else { continue };
+        // Java measures the label column in UTF-16 code units.
+        let (label, package) = if label.encode_utf16().count() >= COLUMN
+            && let Some(package) = lines.peek().and_then(|line| line.strip_prefix(&indent))
+        {
+            lines.next();
+            (label, package)
+        } else if let Some((label, package)) = label.rsplit_once(' ')
+            && label.encode_utf16().count() == COLUMN
+        {
+            (label, package)
+        } else {
+            continue;
+        };
+        if check_package(package).is_ok() {
+            names.insert(package.to_owned(), label.trim_end_matches(' ').to_owned());
+        }
+    }
+    Ok(names)
 }
 
 pub fn launch(adb: &Adb, serial: &str, package: &str) -> Result<(), String> {
@@ -268,6 +314,31 @@ fn parse(out: &str) -> Option<Vec<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_scrcpy_app_names() {
+        let short = |marker, label: &str, package| {
+            format!(" {marker} {label}{}{package}\r\n", " ".repeat(31 - label.encode_utf16().count()))
+        };
+        let long = "Tên ứng dụng có nhãn rất dài ở đây";
+        let exact = "😀".repeat(15);
+        let out = format!(
+            "[server] INFO: Device: Example\r\n[server] INFO: Processing Android apps...\r\n\
+             [server] List of apps:\r\n{}{}{} - {long}\r\n{indent}com.example.long\r\n\
+             \x20* {exact}\r\n{indent}com.example.exact\r\n{}[server] INFO: Ignored\r\n",
+            short('*', "App", "com.example.short"), short('-', "Two words", "com.example.spaces"),
+            short('-', "Tiếng Việt", "com.example.vi"), short('-', "Invalid", "com.example.bad;"),
+            indent = " ".repeat(34),
+        );
+        assert_eq!(parse_names(&out).unwrap(), HashMap::from([
+            ("com.example.short".into(), "App".into()),
+            ("com.example.spaces".into(), "Two words".into()),
+            ("com.example.vi".into(), "Tiếng Việt".into()),
+            ("com.example.long".into(), long.into()),
+            ("com.example.exact".into(), exact),
+        ]));
+        assert!(parse_names("[server] ERROR: example failure").unwrap_err().contains("example failure"));
+    }
 
     #[test]
     fn cuts_the_end_mark_and_notices_a_broken_copy() {

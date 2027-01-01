@@ -27,7 +27,7 @@ use serde::Serialize;
 use session::{Options, Session};
 use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
-    AppHandle, Manager, State,
+    AppHandle, Manager, State, WebviewWindow,
 };
 
 #[derive(Default)]
@@ -104,6 +104,11 @@ fn reboot_device(adb: State<Adb>, serial: String) -> Result<(), String> {
 #[tauri::command(async)]
 fn list_apps(adb: State<Adb>, serial: String) -> Result<Vec<App>, String> {
     apps::list(&adb, &serial)
+}
+
+#[tauri::command(async)]
+fn list_app_names(adb: State<Adb>, serial: String) -> Result<HashMap<String, String>, String> {
+    apps::names(&adb, &serial)
 }
 
 #[tauri::command(async)]
@@ -186,7 +191,7 @@ fn frida_status(adb: State<Adb>, serial: String) -> Result<frida::Status, String
 }
 
 #[tauri::command(async)]
-fn frida_install(adb: State<Adb>, serial: String, version: String, progress: Channel<u8>) -> Result<String, String> {
+fn frida_install(adb: State<Adb>, serial: String, version: String, progress: Channel<u8>) -> Result<frida::Installed, String> {
     frida::install(&adb, &serial, &version, |percent| {
         let _ = progress.send(percent);
     })
@@ -198,8 +203,32 @@ fn frida_start(adb: State<Adb>, serial: String, file: String) -> Result<(), Stri
 }
 
 #[tauri::command(async)]
-fn frida_run_project(adb: State<Adb>, serial: String, package: String, attach: bool, project: String) -> Result<(), String> {
-    frida::run_project(&adb, &serial, &package, attach, &project)
+fn pick_folder(window: WebviewWindow, start: String) -> Option<String> {
+    let mut dialog = rfd::FileDialog::new().set_parent(&window);
+    if std::path::Path::new(&start).is_dir() {
+        dialog = dialog.set_directory(start);
+    }
+    dialog.pick_folder().map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command(async)]
+fn pick_apks(window: WebviewWindow) -> Vec<PathBuf> {
+    rfd::FileDialog::new().set_parent(&window).add_filter("APK", &["apk"]).pick_files().unwrap_or_default()
+}
+
+#[tauri::command(async)]
+fn frida_project(folder: String) -> Result<Vec<frida::Script>, String> {
+    frida::project_scripts(&folder)
+}
+
+#[tauri::command(async)]
+fn frida_run_project(adb: State<Adb>, serial: String, package: String, attach: bool, project: String, script: String) -> Result<(), String> {
+    frida::run_project(&adb, &serial, &package, attach, &project, &script)
+}
+
+#[tauri::command(async)]
+fn frida_run_script(project: String, script: String) -> Result<(), String> {
+    frida::run_script(&project, &script)
 }
 
 #[tauri::command(async)]
@@ -321,6 +350,7 @@ fn main() {
             install_ca,
             reboot_device,
             list_apps,
+            list_app_names,
             launch_app,
             stop_app,
             pull_apk,
@@ -334,7 +364,11 @@ fn main() {
             frida_install,
             frida_start,
             frida_kill,
+            pick_folder,
+            pick_apks,
+            frida_project,
             frida_run_project,
+            frida_run_script,
             frida_run_bypass,
             send_sms,
             start_session,

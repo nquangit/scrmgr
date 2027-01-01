@@ -27,17 +27,18 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 - A phone connected over both USB and Wi-Fi is listed once.
 - Drop `.apk` files on a screen to install them, split APKs included.
 - Remembers devices and their quality setting.
+- Set the proxy, install a CA or APKs, or install and start `frida-server` on several devices at once, with a result for each.
 
 **Android pentesting tools**
 
-- List running, user and system packages with their PIDs. Filter, launch, stop, or copy a package name.
+- List running, user and system apps by name and package, with their PIDs. Filter by either, launch, stop, or copy a package name.
 - Save an app's APK, with its splits, to the Downloads folder.
 - List native processes and stop them.
 - Live logcat, filtered by app, level or text, and saved to a file.
 - Run any `adb` command and see its output as it arrives.
 - Point a device's HTTP proxy at Burp, or turn it off, in one click. A Burp listening on `127.0.0.1` is reached through adb, so the device does not have to share a network with the computer.
 - Install Burp's CA, or one from a file, in the user certificate store. Needs root and a module that makes apps trust that store, such as [Always Trust User Certificates](https://github.com/NVISOsecurity/AlwaysTrustUserCerts).
-- Run a Frida TypeScript project on an app, by restarting the app or attaching to it.
+- Run a Frida project's npm scripts on an app, on one or several devices at once, with their screens next to it.
 - Ready-made Frida scripts: bypass SSL pinning, bypass root detection, and receive a fake SMS. They need `frida-server` on the device and the `frida` command on the computer.
 - Save a screenshot, or the private data of an app as a tar file (needs root), to the Downloads folder.
 - Keep a phone awake while its screen is open, turn off its own display, stop receiving its clipboard, and turn off adb over the network.
@@ -65,17 +66,19 @@ The app looks for a new release on GitHub when it starts. The installed version 
 2. Plug in the cable and accept the debugging prompt on the phone.
 3. Click **Mở màn hình** (Open screen). Repeat for each device.
 
-To go wireless, open the device's **⋯** menu, click **Chuyển sang Wi-Fi** (Switch to Wi-Fi) and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
+To go wireless, click the device's name, then **Chuyển sang Wi-Fi** (Switch to Wi-Fi), and unplug the cable. On Android 11+ you can skip the cable: open **Wireless debugging** on the phone and use **Ghép nối bằng mã** (Pair with code).
 
-For the app list and Frida, click **Ứng dụng** (Apps) or **Frida** on a device, or use the tabs on the left. The lightning button on a screen opens quick tools for that device: stop or restart the current app, and start or stop Frida.
+Click a device's name to open its page: **Tổng quan** (Overview), **Ứng dụng** (Apps), **Frida**, **Log** and **Lệnh adb** (adb commands), all for that device. **Mở màn hình** there keeps its screen next to them. Each device keeps its own log and adb output while you look at another one. The tabs on the left open the same Frida, log and adb tools with a device picker. The lightning button on a screen opens quick tools for that device: stop or restart the current app, and start or stop Frida.
 
-To intercept traffic, start Burp, check its address under **Proxy Burp** on the **Thiết bị** (Devices) tab, then choose **⋯ → Bật proxy Burp** on a device. Click **Tắt proxy** before you disconnect it, or the phone stays without a network.
+To intercept traffic, start Burp, check its address under **Proxy Burp** on the **Thiết bị** (Devices) tab, then click **Bật proxy Burp** on the device's page. Click **Tắt proxy** before you disconnect it, or the phone stays without a network.
 
-To read HTTPS, choose **⋯ → Cài CA từ Burp** (Install CA from Burp) and let the phone restart. To remove the CA, delete it from the user credentials in the phone's settings and restart.
+To read HTTPS, click **Cài CA từ Burp** (Install CA from Burp) on the device's page and let the phone restart. To remove the CA, delete it from the user credentials in the phone's settings and restart.
 
-To run a Frida project, enter its folder on the **Frida** tab, then choose **⋯ → Chạy project Frida** (restart the app) or **Gắn project Frida vào app** (attach) on the **Ứng dụng** (Apps) tab. A terminal opens with `npm run dev -- -D <serial> -f <package>` (`-p <pid>` to attach), so the project needs a `dev` script that passes these to `frida`, as projects made with [f-kit](https://github.com/nquangit/f-kit) have.
+With two or more devices connected, tick them in the **Thiết bị** list to turn the proxy on or off, install a CA or APKs, or install and start the `frida-server` that matches your computer on all of them at once. The result of each device is listed there, and a busy device is skipped. After a new CA you can restart those phones together.
 
-The **⋯** menu of an app also has the SSL pinning and root bypasses. They restart the app and last until you close their terminal. The **Frida** tab has the fake SMS form: a numeric sender and up to 70 characters. Use these only on devices and apps you are allowed to test.
+To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device gets a terminal with `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the page says why. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
+
+The **⋯** menu of an app also has the SSL pinning and root bypasses. They restart the app and last until you close their terminal. **Script có sẵn** (Ready-made scripts) under **Frida** has the fake SMS form: a numeric sender and up to 70 characters. Use these only on devices and apps you are allowed to test.
 
 ## Mouse and keyboard
 
@@ -123,12 +126,12 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 - Xem và lọc logcat, chạy lệnh `adb` trực tiếp, xem và dừng tiến trình native (dừng cần root).
 - Bật, tắt proxy Burp cho từng máy; qua cáp USB thì không cần chung mạng.
 - Cài CA của Burp vào kho chứng chỉ người dùng (cần root và module như Always Trust User Certificates).
-- Chạy project Frida TypeScript với app đã chọn (mở lại app hoặc gắn vào app đang chạy).
+- Chạy project Frida: chọn thư mục, action trong `package.json`, app và một hoặc nhiều máy, xem màn hình các máy ngay bên cạnh.
 - Script Frida có sẵn: bypass SSL pinning, bypass root và làm máy nhận SMS giả.
 - Chụp màn hình, lấy dữ liệu riêng của app (cần root), lưu vào thư mục Tải xuống.
 - Giữ máy thức, tắt đèn màn hình điện thoại, ngừng nhận clipboard, tắt adb qua mạng.
 - Tự kiểm tra bản mới khi mở app; bản cài đặt cập nhật bằng một nút, bản portable mở trang tải.
-- Công cụ pentest Android: danh sách app/package kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
+- Công cụ pentest Android: danh sách app theo tên và package, kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).
 
 **Cách dùng:** tải [bộ cài](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Setup.exe) hoặc [bản portable](https://github.com/nquangit/scrmgr/releases/latest/download/Scrcpy-Manager-Portable.zip), bật **Gỡ lỗi USB** trên điện thoại, cắm cáp, chấp nhận yêu cầu gỡ lỗi rồi bấm **Mở màn hình**.
 

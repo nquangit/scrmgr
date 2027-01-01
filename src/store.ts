@@ -14,6 +14,7 @@ interface Config {
   proxy: string;
   /** Folders of Frida projects, the last used first. */
   projects: string[];
+  projectSettings: Record<string, { script?: string; package?: string; device?: Record<string, boolean> }>;
   /** Keep phones from locking while their screen is open here. */
   keepAwake: boolean;
   /** Copy the phone's clipboard to this computer. */
@@ -27,6 +28,7 @@ export const config: Config = {
   layout: 'auto',
   proxy: '127.0.0.1:8080',
   projects: [],
+  projectSettings: {},
   keepAwake: false,
   clipboard: true,
   devices: {},
