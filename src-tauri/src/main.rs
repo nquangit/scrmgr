@@ -1,0 +1,143 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod adb;
+mod session;
+
+use std::{
+    collections::HashMap,
+    hash::{BuildHasher, RandomState},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+
+use adb::{Adb, Device};
+use serde::Serialize;
+use session::Session;
+use tauri::{
+    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
+    AppHandle, Manager, State,
+};
+
+#[derive(Default)]
+struct Sessions(Mutex<HashMap<u32, Session>>);
+
+#[derive(Serialize)]
+struct Started {
+    id: u32,
+    name: String,
+}
+
+// `(async)` runs these blocking commands off the UI thread.
+
+#[tauri::command(async)]
+fn list_devices(adb: State<Adb>) -> Result<Vec<Device>, String> {
+    adb.devices()
+}
+
+#[tauri::command(async)]
+fn connect_device(adb: State<Adb>, address: String) -> Result<(), String> {
+    adb.connect(&address)
+}
+
+#[tauri::command(async)]
+fn pair_device(adb: State<Adb>, address: String, code: String) -> Result<(), String> {
+    adb.pair(&address, &code)
+}
+
+#[tauri::command(async)]
+fn disconnect_device(adb: State<Adb>, serial: String) -> Result<(), String> {
+    adb.run(&["disconnect", &serial]).map(drop)
+}
+
+#[tauri::command(async)]
+fn enable_wifi(adb: State<Adb>, serial: String) -> Result<String, String> {
+    adb.enable_wifi(&serial)
+}
+
+/// Sends each video packet through `packets`, then one empty message when the session ends.
+#[tauri::command(async)]
+fn start_session(
+    app: AppHandle,
+    adb: State<Adb>,
+    sessions: State<Sessions>,
+    serial: String,
+    packets: Channel<InvokeResponseBody>,
+) -> Result<Started, String> {
+    // scrcpy requires a 31-bit id.
+    let id = RandomState::new().hash_one(&serial) as u32 >> 1;
+    let end = packets.clone();
+    // The session may end before it is stored below. Both sides check this flag under the lock.
+    let ended = Arc::new(AtomicBool::new(false));
+    let ended_flag = ended.clone();
+    let (session, name) = Session::start(
+        &adb,
+        &serial,
+        id,
+        move |packet| packets.send(InvokeResponseBody::Raw(packet)).is_ok(),
+        move || {
+            {
+                let sessions = app.state::<Sessions>();
+                let mut map = sessions.0.lock().unwrap();
+                ended_flag.store(true, Ordering::Relaxed);
+                map.remove(&id);
+            }
+            let _ = end.send(InvokeResponseBody::Raw(Vec::new()));
+        },
+    )?;
+    let mut map = sessions.0.lock().unwrap();
+    if !ended.load(Ordering::Relaxed) {
+        map.insert(id, session);
+    }
+    Ok(Started { id, name })
+}
+
+#[tauri::command]
+fn stop_session(sessions: State<Sessions>, id: u32) {
+    if let Some(session) = sessions.0.lock().unwrap().get(&id) {
+        session.stop();
+    }
+}
+
+/// Raw body: session id (u32, big-endian) followed by serialized control messages.
+#[tauri::command]
+fn send_control(sessions: State<Sessions>, request: Request) -> Result<(), String> {
+    let InvokeBody::Raw(body) = request.body() else {
+        return Err("expected a raw body".into());
+    };
+    let (id, message) = body.split_first_chunk::<4>().ok_or("missing session id")?;
+    match sessions.0.lock().unwrap().get(&u32::from_be_bytes(*id)) {
+        Some(session) => session.send(message.to_vec()),
+        None => Err("Phiên đã đóng".into()),
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Sessions::default())
+        .setup(|app| {
+            // A running adb daemon locks adb.exe. Using the source copy in development keeps
+            // `cargo build` from failing when it refreshes the copy in target/.
+            let dir = if cfg!(debug_assertions) {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
+            } else {
+                app.path().resource_dir()?
+            };
+            app.manage(Adb { dir });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_devices,
+            connect_device,
+            pair_device,
+            disconnect_device,
+            enable_wifi,
+            start_session,
+            stop_session,
+            send_control
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to start Scrcpy Manager");
+}

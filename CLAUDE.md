@@ -1,0 +1,67 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Mục tiêu
+
+App desktop (Tauri 2 + Rust, giao diện TypeScript thuần, tiếng Việt) quản lý thiết bị Android qua adb (USB và Wi-Fi). Mở và điều khiển nhiều màn hình cùng lúc trong **một cửa sổ duy nhất**, mọi thao tác làm được qua UI.
+
+Không nhúng hay gọi client `scrcpy` gốc: client đó là C/SDL, mỗi tiến trình chỉ mở một thiết bị trong cửa sổ riêng. App này tự đóng vai client và chỉ dùng lại `scrcpy-server`, build từ submodule `vendor/scrcpy`.
+
+## Lệnh
+
+Cần: Rust ≥ 1.92 (MSVC), Node ≥ 24, JDK (`javac` trong PATH), Android SDK (platform ≥ 35, build-tools, platform-tools).
+
+Không ghi dữ liệu tải về hay build vào ổ C. Đặt các biến này trước (Git Bash):
+
+```bash
+export ANDROID_HOME='D:\bin\Android\SDK' CARGO_HOME='F:/tmp/cargo-home' npm_config_cache='F:/tmp/npm-cache' TEMP='F:\tmp\temp' TMP='F:\tmp\temp'
+```
+
+```bash
+git submodule update --init            # lấy mã nguồn scrcpy
+npm install
+npm run prepare-resources              # build scrcpy-server, chép adb vào src-tauri/resources (bị gitignore)
+npx tauri dev                          # chạy app
+npx tauri build --no-bundle            # bản release, chưa đóng gói
+npm run build                          # kiểm tra kiểu + build giao diện
+npm test                               # test TypeScript
+node --test --test-name-pattern="touch" src/protocol.test.ts
+cd src-tauri && cargo test             # test Rust
+cd src-tauri && cargo test adb::tests::finds_wifi_ip
+```
+
+Phải chạy `prepare-resources` trước lần `cargo build` đầu tiên, vì `tauri.conf.json` đóng gói `resources/*`. Tạo bộ cài NSIS (bỏ `--no-bundle`) sẽ khiến Tauri tải công cụ vào `%LOCALAPPDATA%\tauri` trên ổ C.
+
+Để kiểm thử UI tự động, đặt `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` rồi điều khiển app qua Chrome DevTools Protocol.
+
+## Kiến trúc
+
+```
+điện thoại: scrcpy-server ──(adb forward: socket video + control)── session.rs
+session.rs ── Channel (gói nhị phân) ──> screen.ts: protocol.ts → WebCodecs → canvas
+screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> điện thoại
+```
+
+- **Rust chỉ chuyển tiếp byte.** `session.rs` khởi động server, bắt tay, cắt luồng video thành từng gói nguyên vẹn. Ý nghĩa của gói và cách mã hoá thông điệp điều khiển chỉ nằm ở `src/protocol.ts`.
+- **Vòng đời phiên** thuộc về luồng đọc video trong `session.rs`. Mọi kiểu kết thúc (người dùng đóng, rút cáp, server chết) đều đi qua luồng này: dọn socket và tiến trình, xoá khỏi `Sessions`, rồi gửi một gói rỗng. Giao diện chỉ gỡ màn hình khi nhận gói rỗng đó.
+- **Thứ tự thông điệp điều khiển** do `ControlQueue` trong `screen.ts` bảo đảm: mỗi lúc chỉ một `invoke`. Không gọi `send_control` trực tiếp, vì các lệnh song song có thể đảo thứ tự chạm.
+- Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ.
+- `adb connect` trả mã thoát 0 cả khi thất bại, nên `adb.rs` phải đọc nội dung đầu ra.
+
+## Giao thức scrcpy
+
+Giao thức là nội bộ của scrcpy và đổi theo từng phiên bản; server từ chối client khác phiên bản. Khi nâng submodule:
+
+1. Checkout tag mới trong `vendor/scrcpy`.
+2. Sửa `SERVER_VERSION` trong `session.rs` (`prepare-resources` báo lỗi nếu lệch).
+3. Đối chiếu `protocol.ts` với `app/src/control_msg.c`, `app/tests/test_control_msg_serialize.c`, và `handshake()` với `DesktopConnection.java`, `Streamer.java`. Tin mã nguồn hơn `doc/develop.md`, tài liệu này có thể cũ hơn.
+
+Các điểm dễ sai:
+
+- Dùng tunnel `forward`: adb chấp nhận kết nối ngay cả khi server chưa chạy, chỉ byte giả đầu tiên mới chứng minh server đã sẵn sàng.
+- H.264 ở dạng Annex B, SPS/PPS nằm trong gói config riêng và phải được ghép vào trước mỗi key frame.
+- Toạ độ chạm phải đi kèm đúng kích thước khung video hiện tại, nếu không server bỏ qua sự kiện.
+- Android chỉ gõ trực tiếp được ký tự ASCII; ký tự khác (tiếng Việt) được gửi bằng clipboard + dán.
+
+Không sửa file trong `vendor/scrcpy`. Khác biệt cần cho việc build nằm trong `scripts/prepare-resources.mjs`.

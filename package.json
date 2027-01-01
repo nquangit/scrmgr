@@ -1,0 +1,22 @@
+{
+  "name": "scrcpy-manager",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "prepare-resources": "node scripts/prepare-resources.mjs",
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "test": "node --test src/*.test.ts",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0"
+  }
+}

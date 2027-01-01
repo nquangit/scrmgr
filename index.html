@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Scrcpy Manager</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <aside>
+      <h1>Thiết bị</h1>
+      <ul id="devices"></ul>
+      <p id="no-devices">Chưa có thiết bị. Cắm cáp USB và bật Gỡ lỗi USB, hoặc kết nối qua Wi-Fi bên dưới.</p>
+
+      <form id="connect">
+        <h2>Kết nối Wi-Fi</h2>
+        <label>Địa chỉ <input name="address" placeholder="192.168.1.10:5555" required /></label>
+        <button>Kết nối</button>
+      </form>
+
+      <details>
+        <summary>Ghép nối bằng mã (Android 11+)</summary>
+        <form id="pair">
+          <p>Trên điện thoại, mở Gỡ lỗi không dây rồi chọn Ghép nối thiết bị bằng mã.</p>
+          <label>Địa chỉ ghép nối <input name="address" placeholder="192.168.1.10:37099" required /></label>
+          <label>Mã 6 số <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required /></label>
+          <button>Ghép nối</button>
+        </form>
+      </details>
+      <p id="status" role="status"></p>
+    </aside>
+
+    <main id="screens">
+      <p id="no-screens">Chọn “Mở màn hình” ở một hoặc nhiều thiết bị để xem và điều khiển tại đây.</p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
