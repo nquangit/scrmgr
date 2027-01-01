@@ -41,6 +41,7 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
   const run = $<HTMLButtonElement>('#project-run');
   const runIn = $<HTMLSelectElement>('#project-run-in');
   const runs = setupRuns(render);
+  const screenToggle = $<HTMLButtonElement>('#project-screen-toggle');
   let active = false;
   let fixed = false;
   let folder = config.projects[0] ?? '';
@@ -305,6 +306,9 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
     $('#project-actions').hidden = !script;
     $('#project-app').hidden = $('#project-device-view').hidden = !deviceAction;
     $('#project-host-only').hidden = !script || deviceAction;
+    $('#project-screen-slot').hidden = !config.projectScreens;
+    screenToggle.hidden = !deviceAction;
+    screenToggle.textContent = config.projectScreens ? 'Ẩn màn hình' : 'Hiện màn hình';
     $('#project-run-footer').hidden = !folder;
     withDevice.checked = deviceAction;
     syncList(scriptList, scripts, ({ name }) => name, () => document.createElement('button'), (button, item) => {
@@ -362,6 +366,13 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
     void loadFolder(config.projects[0] ?? '');
     if (!folder) pick.focus();
   };
+  screenToggle.onclick = () => {
+    config.projectScreens = !config.projectScreens;
+    save();
+    runs.restoreSize();
+    render();
+    updateScreens();
+  };
   runIn.value = config.runIn;
   runIn.onchange = () => {
     config.runIn = runIn.value;
@@ -398,7 +409,8 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
       const suffix = device ? ` với ${packageName}` : '';
       if (where === 'app') {
         await runs.start(device, project, script!.name, request(serial));
-        return `Đang chạy ${script!.name}${suffix}.`;
+        // The output already shows it, and a notice would cover the command box.
+        return;
       }
       await invoke('frida_open_project', { ...request(serial), terminal: where });
       return `Đã mở terminal chạy ${script!.name}${suffix}.`;
@@ -478,7 +490,10 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
       const wasActive = active;
       fixed = fixedDevice;
       active = value;
-      if (!active) return;
+      if (!active) {
+        screenToggle.hidden = true;
+        return;
+      }
       defaultSelection();
       for (const device of fixed ? selected() : devices) readDevice(device);
       if (!wasActive) void loadFolder(folder);
@@ -514,6 +529,7 @@ export function setupRunPage(openScreen: (device: MergedDevice) => Promise<unkno
     openFor(packageName: string) {
       $<HTMLInputElement>('input[name="project-mode"]:not(#project-attach)').checked = true;
       filter.value = '';
+      runs.restoreSize();
       appFromMenu = packageName;
       if (active && !readingFolder) void loadFolder(folder);
     },

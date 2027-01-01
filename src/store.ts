@@ -16,6 +16,15 @@ interface Config {
   projects: string[];
   /** Runs projects in the app, in a terminal (`cmd`, `powershell`, `pwsh`), or only copies the command (`copy`). */
   runIn: string;
+  /** Height of the project output, in percent of the page next to it. */
+  outputSize: number;
+  /** Its width, in the same way, when it is beside the screens. */
+  outputWidth: number;
+  outputBeside: boolean;
+  /** Show the screens on the project page. */
+  projectScreens: boolean;
+  /** Show the buttons on the left. */
+  rail: boolean;
   projectSettings: Record<string, { script?: string; package?: string; device?: Record<string, boolean> }>;
   /** Keep phones from locking while their screen is open here. */
   keepAwake: boolean;
@@ -31,6 +40,11 @@ export const config: Config = {
   proxy: '127.0.0.1:8080',
   projects: [],
   runIn: 'app',
+  outputSize: 45,
+  outputWidth: 50,
+  outputBeside: false,
+  projectScreens: true,
+  rail: true,
   projectSettings: {},
   keepAwake: false,
   clipboard: true,

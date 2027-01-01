@@ -2,6 +2,7 @@ import { runCommand } from './adb.ts';
 import { deviceSerials, type MergedDevice } from './devices.ts';
 import { syncList } from './list.ts';
 import { outputText, outputView } from './output.ts';
+import { config, save } from './store.ts';
 
 interface Run {
   key: string;
@@ -26,10 +27,78 @@ export function setupRuns(changed: () => void) {
   const form = $<HTMLFormElement>('#project-input');
   const input = form.querySelector('input')!;
   const view = outputView($('#project-output'), outputText());
+  const page = $('#frida-project');
+  const area = $('#project-view');
+  const split = $('#project-split');
+  const minimize = $<HTMLButtonElement>('#project-output-min');
+  const maximize = $<HTMLButtonElement>('#project-output-max');
+  const beside = $<HTMLButtonElement>('#project-output-side');
+  let size: 'min' | 'max' | undefined;
   let runs: Run[] = [];
   let current: Run | undefined;
   // Covers a change of size as well as coming back to this page.
   new ResizeObserver(view.restoreScroll).observe($('#project-output'));
+
+  function setSize(value: typeof size) {
+    size = value;
+    for (const [button, name, label] of [[minimize, 'min', 'Thu gọn đầu ra'], [maximize, 'max', 'Phóng to đầu ra']] as const) {
+      const active = size === name;
+      page.classList.toggle(`output-${name}`, active);
+      button.setAttribute('aria-pressed', String(active));
+      button.title = active ? 'Về cỡ thường' : label;
+      button.setAttribute('aria-label', button.title);
+    }
+  }
+  minimize.onclick = () => setSize(size === 'min' ? undefined : 'min');
+  maximize.onclick = () => setSize(size === 'max' ? undefined : 'max');
+  setSize(undefined);
+
+  // A narrow window has no room for both, so the output goes below.
+  const wide = matchMedia('(min-width: 1000px)');
+  const isBeside = () => config.outputBeside && wide.matches;
+
+  function resize(percent: number) {
+    const value = Math.round(Math.min(85, Math.max(15, percent)));
+    config[isBeside() ? 'outputWidth' : 'outputSize'] = value;
+    area.style.setProperty('--output-size', `${value}%`);
+    split.setAttribute('aria-valuenow', String(value));
+  }
+  const currentSize = () => isBeside() ? config.outputWidth : config.outputSize;
+  function place() {
+    page.classList.toggle('output-beside', isBeside());
+    split.setAttribute('aria-orientation', isBeside() ? 'vertical' : 'horizontal');
+    beside.setAttribute('aria-pressed', String(config.outputBeside));
+    beside.title = config.outputBeside ? 'Đặt đầu ra bên dưới màn hình' : 'Đặt đầu ra bên cạnh màn hình';
+    beside.setAttribute('aria-label', beside.title);
+    resize(currentSize());
+  }
+  place();
+  wide.onchange = place;
+  beside.onclick = () => {
+    config.outputBeside = !config.outputBeside;
+    save();
+    place();
+  };
+  split.onpointerdown = (event) => {
+    if (event.button === 0) split.setPointerCapture(event.pointerId);
+  };
+  split.onpointermove = (event) => {
+    if (!split.hasPointerCapture(event.pointerId)) return;
+    const { bottom, height, right, width } = area.getBoundingClientRect();
+    resize(100 * (isBeside() ? (right - event.clientX) / width : (bottom - event.clientY) / height));
+  };
+  split.onlostpointercapture = save;
+  split.ondblclick = () => {
+    resize(isBeside() ? 50 : 45);
+    save();
+  };
+  split.onkeydown = (event) => {
+    const step = { ArrowUp: 5, ArrowLeft: 5, ArrowDown: -5, ArrowRight: -5 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    resize(currentSize() + step);
+    save();
+  };
 
   async function stopRun(run: Run) {
     run.stopping = true;
@@ -74,6 +143,8 @@ export function setupRuns(changed: () => void) {
   };
 
   return {
+    /** Brings back what a maximized output covers. */
+    restoreSize: () => { if (size === 'max') setSize(undefined); },
     isRunning: (device: MergedDevice) => runs.some((run) => run.command && isOn(run, device)),
     /** Resolves once the script runs. What already runs on the same device is stopped first. */
     async start(device: MergedDevice | undefined, project: string, script: string, args: Record<string, unknown>) {
@@ -96,12 +167,15 @@ export function setupRuns(changed: () => void) {
       changed();
       await Promise.race([command.started, command.done]);
     },
-    /** `page` is the device whose page this is on, or null if it is gone. */
-    render(page?: MergedDevice | null) {
-      const shown = page === undefined ? runs : runs.filter((run) => !run.serials.length || (page && isOn(run, page)));
+    /** `only` is the device whose page this is on, or null if it is gone. */
+    render(only?: MergedDevice | null) {
+      const shown = only === undefined ? runs : runs.filter((run) => !run.serials.length || (only && isOn(run, only)));
       if (!current || !shown.includes(current)) current = shown.at(-1);
-      panel.hidden = !current;
-      if (!current) return;
+      panel.hidden = split.hidden = !current;
+      if (!current) {
+        setSize(undefined);
+        return;
+      }
       const names = shown.map(({ label }) => label);
       syncList(choices, shown, ({ key }) => key, () => document.createElement('button'), (button, run) => {
         const name = names.indexOf(run.label) === names.lastIndexOf(run.label) || !run.serials.length

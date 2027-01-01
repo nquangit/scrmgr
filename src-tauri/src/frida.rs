@@ -283,7 +283,10 @@ pub fn project_process(adb: &Adb, run: &Run) -> Result<Command, String> {
         // Frida reads commands from a pipe when it has no terminal, and stops at its end.
         .stdin(Stdio::piped())
         // Python would hold its output back and use the Windows code page.
-        .envs([("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8"), ("NO_COLOR", "1")]);
+        .envs([("PYTHONUNBUFFERED", "1"), ("PYTHONIOENCODING", "utf-8")])
+        // Colours are dropped for a pipe. Only the second makes colorama, which Frida prints through, keep them.
+        .envs([("FORCE_COLOR", "1"), ("PYCHARM_HOSTED", "1")])
+        .env_remove("NO_COLOR");
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, crate::adb::CREATE_NO_WINDOW);
     Ok(cmd)

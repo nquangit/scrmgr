@@ -80,7 +80,7 @@ To run a Frida project, open **Frida → Project** on the left and choose its fo
 
 **Chạy bằng** (Run with) above the button chooses where a project runs:
 
-- **Trong app** (In the app): the output shows on the page, with a box to type Frida commands and a **Dừng** (Stop) button. Running again on a device stops its previous run, and closing the app stops them all.
+- **Trong app** (In the app): the output shows on the page, with a box to type Frida commands and a **Dừng** (Stop) button. Running again on a device stops its previous run, and closing the app stops them all. Drag the bar above the output to resize it, or use its buttons to shrink or maximize it, or to put it beside the screens instead of below them. **Ẩn màn hình** (Hide screens) leaves the whole page to the output.
 - **Terminal**: a separate cmd, Windows PowerShell or PowerShell 7 window for each device. Use this for Tab completion and command history.
 - **Chỉ copy lệnh** (Only copy the command): copies one command for each device and runs nothing.
 

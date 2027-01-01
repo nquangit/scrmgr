@@ -855,6 +855,19 @@ proxyInput.onchange = () => {
   render();
 };
 
+const railToggle = $('#rail-toggle');
+function showRail() {
+  document.body.classList.toggle('no-rail', !config.rail);
+  railToggle.setAttribute('aria-expanded', String(config.rail));
+  railToggle.title = config.rail ? 'Ẩn thanh bên' : 'Hiện thanh bên';
+  railToggle.setAttribute('aria-label', railToggle.title);
+}
+showRail();
+railToggle.onclick = () => {
+  config.rail = !config.rail;
+  save();
+  showRail();
+};
 for (const tab of tabs) $(`[data-tab="${tab}"]`).onclick = () => showTab(tab);
 for (const tab of deviceTabs) $(`[data-device-tab="${tab}"]`).onclick = () => showTab('device', tab);
 screenToggle.onclick = () => {
