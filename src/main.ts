@@ -1,4 +1,6 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { BORDER, CONTROLS, GAP, HEADER, chromeWidth, fitScreenRows, fitScreens } from './layout.ts';
 import { openScreen, qualities, type Screen } from './screen.ts';
 import { config, save } from './store.ts';
@@ -13,7 +15,7 @@ import { restoreAdbScroll } from './console.ts';
 import { listenForApks } from './install.ts';
 import { Broadcast } from './broadcast.ts';
 import { SAVED, assignMarks, deviceSerials, mergeConnections, type Device, type MergedDevice } from './devices.ts';
-import { ask } from './ask.ts';
+import { ask, choose } from './ask.ts';
 import { icon } from './icon.ts';
 import { syncList } from './list.ts';
 import { animate, flash, wait } from './motion.ts';
@@ -59,6 +61,8 @@ let current: string | undefined;
 let projectCurrent: string | undefined;
 let zoomed = false;
 let autoSingle = false;
+/** The page is not told about this, and would go on drawing every screen. */
+let minimized = false;
 let renderedChoices = '';
 
 const screens = new Map<string, Screen>();
@@ -81,6 +85,9 @@ const proxyReads = new Map<string, symbol>();
 const fridas = new Map<string, Cell>();
 const fridaReads = new Map<string, symbol>();
 let hostVersion: ReturnType<typeof readFridaHostVersion> | undefined;
+/** Notices about a phone that are to go once they no longer hold, by serial. */
+const closedNotices = new Map<string, () => void>();
+const proxyNotices = new Map<string, () => void>();
 let rendered = '';
 let refreshQueue = Promise.resolve();
 
@@ -286,6 +293,8 @@ async function open(device: Device, replaced?: Screen) {
       screen.element.querySelector('summary')!.focus({ preventScroll: true });
     },
     onScreenshot: () => void screenshot(device),
+    onRecord: (saved) => void saved.then((path) => withNotice('Đang lưu video…', async () => `Đã lưu video vào ${path}`, device.model),
+      (error) => reportError(`Không quay được video: ${error}`, device.model)),
     onQuality(quality) {
       const settings = config.devices[serial] ?? { model: device.model, wifi: device.wifi };
       config.devices[serial] = { ...settings, quality };
@@ -297,9 +306,12 @@ async function open(device: Device, replaced?: Screen) {
       if (screens.get(serial) === screen) screens.delete(serial);
       layout();
       render();
-      if (error) reportError(error, device.model);
+      // An action that cuts the connection says so itself.
+      if (error && !busy.has(serial)) offerScreen(device, error);
     },
   });
+  closedNotices.get(serial)?.();
+  closedNotices.delete(serial);
   screens.set(serial, screen);
   screen.element.querySelector('select')!.disabled = busy.has(serial);
   if (replaced?.element.isConnected) {
@@ -311,6 +323,18 @@ async function open(device: Device, replaced?: Screen) {
   replaced?.setVisible(false);
   replaced?.close();
   layout();
+}
+
+/** Tells that a screen closed by itself. */
+function offerScreen({ serial, model }: Device, error: string) {
+  addActivity(error, 'error', model);
+  closedNotices.get(serial)?.();
+  closedNotices.set(serial, showActionNotice(`${model}: ${error}`, 'Mở lại', async () => {
+    const device = devices.find((item) => item.state === 'device' && deviceSerials(item).includes(serial));
+    if (device) return Boolean(await openDeviceScreen(device));
+    reportError('Điện thoại chưa kết nối lại.', model);
+    return false;
+  }));
 }
 
 /** Moves screens, which slide to their new places. Their size does not change on the way, so no video is scaled. */
@@ -451,7 +475,7 @@ function layout() {
       screen.setVisible(false);
     }
   }
-  if (!width || !height) {
+  if (!width || !height || minimized) {
     for (const screen of screens.values()) screen.setVisible(false);
     return;
   }
@@ -578,10 +602,12 @@ function disconnect(device: Device) {
     () => invoke('disconnect_device', { serial: device.serial }));
 }
 
+const throughAdb = (address?: string | null) => /^(127\.0\.0\.1|localhost)(:|$)/.test(address ?? '');
+
 async function enableProxy(serial: string, address: string) {
   await invoke('enable_proxy', { serial, address });
   await readProxy(serial);
-  return /^(127\.0\.0\.1|localhost)(:|$)/.test(address)
+  return throughAdb(address)
     ? 'Đã bật proxy. Hãy tắt proxy trước khi ngắt kết nối, nếu không điện thoại sẽ mất mạng.' : 'Đã bật proxy.';
 }
 
@@ -862,6 +888,18 @@ async function readProxy(serial: string) {
   proxyReads.set(serial, read);
   const status = await invoke<{ address: string | null; broken: boolean }>('proxy_status', { serial }).catch(() => undefined);
   if (proxyReads.get(serial) !== read) return;
+  const { address, broken } = status ?? {};
+  if (!broken) {
+    proxyNotices.get(serial)?.();
+    proxyNotices.delete(serial);
+  } else if (address && !proxyNotices.has(serial)) {
+    const device = devices.find((item) => item.serial === serial);
+    if (device) proxyNotices.set(serial, showActionNotice(
+      `${device.model}: Proxy mất đường về máy tính nên điện thoại có thể không vào được mạng.`, 'Nối lại', async () => {
+        await onDevice(device, 'Đang nối lại proxy…', undefined, () => enableProxy(serial, address));
+        return !proxies.get(serial)?.broken;
+      }));
+  }
   if (status) proxies.set(serial, status);
   else {
     // Read again on the next poll.
@@ -918,6 +956,8 @@ async function readDevices() {
     if (ready.some((d) => d.serial === serial)) continue;
     proxyReads.delete(serial);
     proxies.delete(serial);
+    proxyNotices.get(serial)?.();
+    proxyNotices.delete(serial);
   }
   for (const serial of fridaReads.keys()) {
     if (ready.some((d) => d.serial === serial)) continue;
@@ -1157,6 +1197,45 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
   }
 });
+let asking = false;
+
+/** Returns whether the app may close. */
+async function beforeClose() {
+  const proxied = () => devices.filter(({ state, serial }) => state === 'device' && throughAdb(proxies.get(serial)?.address));
+  const phones = proxied();
+  if (phones.length) {
+    const turnOff = 'Tắt proxy rồi đóng';
+    const answer = await choose('Proxy vẫn đang bật', ['Đóng, giữ proxy', turnOff],
+      `${phones.map(({ model }) => model).join(', ')} sẽ mất mạng khi rút cáp hoặc tắt Burp, cho tới khi tắt proxy.`);
+    if (!answer) return false;
+    if (answer === turnOff) {
+      await Promise.all(phones.map(turnOffProxy));
+      if (proxied().length) {
+        reportError('App chưa đóng vì còn máy chưa tắt được proxy.');
+        return false;
+      }
+    }
+  }
+  await Promise.all([...screens.values()].map((screen) => screen.stopRecording()));
+  return true;
+}
+
+void getCurrentWindow().onCloseRequested(async (event) => {
+  if (asking) {
+    event.preventDefault();
+    return;
+  }
+  asking = true;
+  // An error must not keep the window open.
+  if (!await beforeClose().catch(() => true)) event.preventDefault();
+  asking = false;
+});
+// Text from adb may name a phone, so only real errors are kept.
+const recordError = (error: unknown) => {
+  if (error instanceof Error) void invoke('record_error', { message: `${error}\n${error.stack}` }).catch(() => {});
+};
+window.addEventListener('error', (event) => recordError(event.error));
+window.addEventListener('unhandledrejection', (event) => recordError(event.reason));
 // A reload drops every screen and log, and Tauri sends the calls that were still waiting a second time.
 window.addEventListener('keydown', (event) => {
   // The browser goes by the key code of R, whatever the keyboard layout.
@@ -1170,6 +1249,11 @@ window.addEventListener('contextmenu', (event) => {
 for (const [name, value] of Object.entries({ 'screen-gap': GAP, 'screen-border': BORDER, 'screen-header': HEADER, 'screen-controls': CONTROLS })) {
   grid.style.setProperty(`--${name}`, `${value}px`);
 }
+void listen<{ width: number }>('tauri://resize', ({ payload }) => {
+  if (minimized === (payload.width === 0)) return;
+  minimized = !minimized;
+  layout();
+});
 new ResizeObserver(layout).observe(grid, { box: 'border-box' });
 grid.addEventListener('scroll', (event) => {
   if (event.target instanceof Element && !event.target.closest('.action-menu')) closeMenus();

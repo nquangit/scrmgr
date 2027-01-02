@@ -135,8 +135,11 @@ fn subject(der: &[u8]) -> Option<&[u8]> {
     Some(subject)
 }
 
-/// Splits the first DER element off `data`: its tag, the whole element, its content, and the rest.
-fn element(data: &[u8]) -> Option<(u8, &[u8], &[u8], &[u8])> {
+/// A tag, the whole element, its content, and what comes after it.
+type Element<'a> = (u8, &'a [u8], &'a [u8], &'a [u8]);
+
+/// Splits the first DER element off `data`.
+fn element(data: &[u8]) -> Option<Element<'_>> {
     let (&tag, &first) = (data.first()?, data.get(1)?);
     let (header, length) = if first < 0x80 {
         (2, first as usize)

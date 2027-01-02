@@ -134,28 +134,31 @@ fn adb_args(line: &str, serial: Option<String>) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
-#[tauri::command(async)]
-pub fn run_adb(
+/// A log runs until it is stopped, so it must not hold one of the threads that commands share.
+#[tauri::command]
+pub async fn run_adb(
     app: AppHandle,
-    adb: State<Adb>,
-    console: State<Console>,
     serial: Option<String>,
     line: String,
     output: Channel<InvokeResponseBody>,
 ) -> Result<Option<i32>, String> {
-    let command = (|| {
-        let args = adb_args(&line, serial)?;
-        let downloads = app
-            .path()
-            .download_dir()
-            .map_err(|e| format!("Không tìm thấy thư mục Tải xuống: {e}"))?;
-        let args: Vec<_> = args.iter().map(String::as_str).collect();
-        // The user supplies the whole adb command, including any device shell arguments.
-        let mut command = adb.command(&args);
-        command.current_dir(downloads);
-        Ok(command)
-    })();
-    console.stream(command, false, &output)
+    tauri::async_runtime::spawn_blocking(move || {
+        let command = (|| {
+            let args = adb_args(&line, serial)?;
+            let downloads = app
+                .path()
+                .download_dir()
+                .map_err(|e| format!("Không tìm thấy thư mục Tải xuống: {e}"))?;
+            let args: Vec<_> = args.iter().map(String::as_str).collect();
+            // The user supplies the whole adb command, including any device shell arguments.
+            let mut command = app.state::<Adb>().command(&args);
+            command.current_dir(downloads);
+            Ok(command)
+        })();
+        app.state::<Console>().stream(command, false, &output)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 impl Console {

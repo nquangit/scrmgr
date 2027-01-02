@@ -16,7 +16,29 @@ export interface LogFilter {
   package: string;
   /** `package` is a whole name, not a part of one. */
   exact: boolean;
-  text: string;
+  text: (line: string) => boolean;
+}
+
+/** `/a|b/` is a regular expression, and `-word` leaves out the lines with that word. Anything else is plain text. */
+export function textFilter(input: string): LogFilter['text'] {
+  const pattern = /^\/(.+)\/$/.exec(input.trim())?.[1];
+  if (pattern) {
+    try {
+      const regex = new RegExp(pattern, 'i');
+      return (line) => regex.test(line);
+    } catch {
+      // Not finished yet, or only text between slashes.
+    }
+  }
+  const excluded: string[] = [];
+  const text = input.toLowerCase().replace(/(^|\s)-(\S+)/g, (_, space: string, word: string) => {
+    excluded.push(word);
+    return space;
+  }).trim();
+  return (line) => {
+    const lower = line.toLowerCase();
+    return lower.includes(text) && !excluded.some((word) => lower.includes(word));
+  };
 }
 
 const LINE = /^\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+ ([VDIWEFA]) (.*)$/;
@@ -28,6 +50,8 @@ export class LogParser {
   private packages = new Map<string, string>();
   private limit: number;
   lines: LogLine[] = [];
+  /** The lines to drop last once there are too many, so that other apps do not push out the one being watched. */
+  keep?: (line: LogLine) => boolean;
 
   constructor(limit = 20_000) {
     this.limit = limit;
@@ -45,8 +69,17 @@ export class LogParser {
     this.rest = parts.pop()!;
     const added = parts.map((part) => this.parse(part.replace(/\r+$/, '')));
     this.lines.push(...added);
-    if (this.lines.length > this.limit) this.lines.splice(0, this.lines.length - this.limit);
+    this.trim();
     return added;
+  }
+
+  private trim() {
+    let excess = this.lines.length - this.limit;
+    // Not on every push, as it looks at each line.
+    if (excess <= this.limit >> 4) return;
+    const { keep } = this;
+    if (keep) this.lines = this.lines.filter((line) => excess <= 0 || keep(line) || !excess--);
+    this.lines.splice(0, this.lines.length - this.limit);
   }
 
   private parse(text: string): LogLine {
@@ -60,9 +93,12 @@ export class LogParser {
   }
 }
 
+export function fromApp(line: LogLine, filter: Pick<LogFilter, 'package' | 'exact'>) {
+  return filter.exact ? line.package === filter.package : Boolean(line.package?.toLowerCase().includes(filter.package.toLowerCase()));
+}
+
 export function matches(line: LogLine, filter: LogFilter) {
-  if (filter.package && (filter.exact ? line.package !== filter.package
-    : !line.package?.toLowerCase().includes(filter.package.toLowerCase()))) return false;
+  if (filter.package && !fromApp(line, filter)) return false;
   if (line.level ? levels.indexOf(line.level) < levels.indexOf(filter.level) : filter.level !== 'V') return false;
-  return line.text.toLowerCase().includes(filter.text.toLowerCase());
+  return filter.text(line.text);
 }

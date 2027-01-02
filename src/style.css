@@ -428,6 +428,8 @@ canvas:focus-visible + .keyboard-hint { display: block; }
 .screen header button, .screen footer > button, .screen-menu summary { flex: none; display: grid; place-items: center; width: 28px; height: 28px; min-height: 0; padding: 0; }
 .screen :is(header button, footer > button, .screen-menu summary):not(:hover, [aria-pressed="true"]) { background: transparent; }
 .screen svg { width: 18px; height: 18px; }
+.screen .stop-recording { color: var(--error); }
+.screen .stop-recording svg { fill: currentColor; }
 .screen.side { grid-template-columns: minmax(0, 1fr) var(--screen-controls); grid-template-rows: var(--screen-header) auto; }
 .screen.side footer { flex-direction: column; justify-content: safe center; gap: 2px; overflow: auto; contain: size; scrollbar-width: thin; }
 .screen-menu { flex: none; }

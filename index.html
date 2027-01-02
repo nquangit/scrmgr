@@ -334,7 +334,7 @@
             <option value="E">Từ Error</option>
             <option value="F">Chỉ Fatal</option>
           </select>
-          <input id="log-filter" type="search" title="Ctrl+F" placeholder="Lọc theo chữ" aria-label="Lọc theo chữ" />
+          <input id="log-filter" type="search" title="Ctrl+F. Thêm -từ để bỏ các dòng có từ đó, hoặc gõ /mẫu/ để dùng biểu thức chính quy." placeholder="Lọc theo chữ, -bỏ từ, /regex/" aria-label="Lọc theo chữ. Thêm -từ để bỏ các dòng có từ đó, hoặc gõ /mẫu/ để dùng biểu thức chính quy." />
           <button id="log-clear">Xoá</button>
           <button id="log-save">Lưu file</button>
         </div>
@@ -367,6 +367,17 @@
         <header class="tab-header"><h1>Có gì mới</h1></header>
         <div class="tab-scroll" tabindex="0" aria-label="Các thay đổi theo phiên bản">
           <div class="content">
+            <h2>0.10.0</h2>
+            <ul>
+              <li>Quay video màn hình ra file MP4: chọn Quay video trong menu ⋯ của màn hình, bấm nút đỏ để dừng. Vẫn quay khi chuyển tab hoặc thu nhỏ cửa sổ.</li>
+              <li>Ô lọc log hiểu thêm “-từ” để bỏ các dòng có từ đó và “/mẫu/” để dùng biểu thức chính quy.</li>
+              <li>Khi log đang lọc theo một app, các dòng của app đó được giữ lại lâu nhất, không bị app khác đẩy mất.</li>
+              <li>Màn hình tự đóng vì mất kết nối thì có thông báo và nút Mở lại.</li>
+              <li>Đóng app khi proxy qua cáp còn bật thì được hỏi có tắt không. Cắm lại máy mà proxy mất đường về thì có nút Nối lại.</li>
+              <li>Sửa lỗi app đứng khi chạy nhiều log hoặc lệnh adb cùng lúc trên máy tính ít nhân.</li>
+              <li>Điện thoại không trả lời thì app báo lỗi sau một phút, không chờ mãi.</li>
+              <li>Thu nhỏ cửa sổ thì app ngừng vẽ các màn hình, đỡ tốn máy.</li>
+            </ul>
             <h2>0.9.0</h2>
             <ul>
               <li>Thu gọn được cột chọn project, lệnh npm và app ở trang Project. Khi thu gọn vẫn bấm Chạy được.</li>

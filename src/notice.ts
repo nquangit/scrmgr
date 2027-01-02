@@ -114,7 +114,7 @@ export async function withNotice(progress: string, action: (update: (message: st
   }
 }
 
-/** Stays until the user acts on it or closes it, and comes back if `action` fails. */
+/** Stays until the user acts on it or closes it, and comes back if `action` fails. Returns how to remove it. */
 export function showActionNotice(message: string, label: string, action: () => Promise<boolean>) {
   const notice = makeNotice();
   const button = document.createElement('button');
@@ -127,6 +127,7 @@ export function showActionNotice(message: string, label: string, action: () => P
   notice.card.append(button);
   notice.addClose();
   notice.show(message);
+  return notice.remove;
 }
 
 export function showForgetNotice(device: string, restore: () => void) {

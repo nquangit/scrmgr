@@ -3,6 +3,7 @@ import { icon as symbol } from './icon.ts';
 import { markBadge, markLabel } from './marks.ts';
 import * as protocol from './protocol.ts';
 import { Action, FINGER_ID } from './protocol.ts';
+import { startRecording, type Recording } from './recording.ts';
 
 // Android KeyEvent codes.
 const Key = { Home: 3, Back: 4, VolumeUp: 24, VolumeDown: 25, Power: 26, Recents: 187 };
@@ -65,6 +66,8 @@ export interface Screen {
   setVisible(visible: boolean): void;
   /** Input repeated from another screen. */
   receive(message: Uint8Array): void;
+  /** Resolves once the video is saved, also if that fails. */
+  stopRecording(): Promise<unknown>;
   close(): void;
 }
 
@@ -80,14 +83,16 @@ interface Options {
   onZoom(): void;
   onMove(before: boolean): void;
   onScreenshot(): void;
+  /** `saved` is the path of the video, once it has ended. */
+  onRecord(saved: Promise<string>): void;
   onTools(trigger: HTMLButtonElement, fallback: HTMLElement): void;
-  /** Runs when the session ends, whoever ended it. */
+  /** Runs when the session ends. `error` says why, unless it was closed here. */
   onClose(error?: string): void;
 }
 
 /** Resolves once the device is connected. */
 export async function openScreen(serial: string, options: Options): Promise<Screen> {
-  const { quality, keepAwake, clipboard, onQuality, onClose, onResize, onInput, onZoom, onMove, onScreenshot, onTools } = options;
+  const { quality, keepAwake, clipboard, onQuality, onClose, onResize, onInput, onZoom, onMove, onScreenshot, onRecord, onTools } = options;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { alpha: false })!;
   let control: ControlQueue | undefined;
@@ -107,9 +112,11 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   let failure: string | undefined;
   let opened = false;
   let ended = false;
+  let closing = false;
+  let recording: Recording | undefined;
   const decoder = new VideoDecoder({
     output(frame) {
-      if (!visible) {
+      if (!visible && !recording) {
         skippedFrame = true;
         frame.close();
         return;
@@ -135,7 +142,8 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     if (buffer.byteLength === 0) {
       if (decoder.state !== 'closed') decoder.close();
       ended = true;
-      if (opened) onClose(failure);
+      recording?.stop();
+      if (opened) onClose(failure ?? (closing ? undefined : 'Màn hình đã đóng vì mất kết nối với điện thoại.'));
       return;
     }
     if (decoder.state === 'closed') return;
@@ -147,7 +155,7 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
       decoder.configure({ codec: protocol.avcCodec(config), optimizeForLatency: true });
       waitingForKey = true;
     } else if (packet.kind === 'frame') {
-      if (!visible) {
+      if (!visible && !recording) {
         skippedFrame = true;
         return;
       }
@@ -177,7 +185,10 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     if (decoder.state !== 'closed') decoder.close();
     throw error;
   }
-  const close = () => void invoke('stop_session', { id: session.id });
+  const close = () => {
+    closing = true;
+    void invoke('stop_session', { id: session.id });
+  };
   control = new ControlQueue(session.id);
 
   const pressKey = (code: number, meta = 0) => {
@@ -213,7 +224,27 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   zoomButton.setAttribute('aria-pressed', 'false');
   const closeButton = button('Đóng màn hình', close);
   closeButton.replaceChildren(symbol('close'));
-  header.append(title, zoomButton, closeButton);
+  const stopButton = button('Dừng quay video', () => recording?.stop(), 'M7 7h10v10H7z');
+  stopButton.className = 'stop-recording';
+  stopButton.hidden = true;
+  header.append(title, stopButton, zoomButton, closeButton);
+  const record = async () => {
+    recordItem.disabled = true;
+    try {
+      recording = await startRecording(canvas, qualities[quality].bitRate);
+    } catch (error) {
+      recordItem.disabled = false;
+      onRecord(Promise.reject(error));
+      return;
+    }
+    stopButton.hidden = false;
+    if (ended) recording.stop();
+    onRecord(recording.saved);
+    await recording.saved.catch(() => {});
+    recording = undefined;
+    recordItem.disabled = false;
+    stopButton.hidden = true;
+  };
 
   const view = document.createElement('div');
   view.className = 'view';
@@ -280,8 +311,10 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
     summary.focus();
     action();
   });
+  const recordItem = menuItem('Quay video', () => void record());
   items.append(overflow, qualityLabel, markLabel(serial),
     menuItem('Chụp màn hình', onScreenshot),
+    recordItem,
     menuItem('Tắt đèn màn hình điện thoại', () => input(protocol.setDisplayPower(false))),
     menuItem('Bật đèn màn hình điện thoại', () => input(protocol.setDisplayPower(true))),
     button('Chuyển lên trước', () => move(true)), button('Chuyển ra sau', () => move(false)));
@@ -324,6 +357,10 @@ export async function openScreen(serial: string, options: Options): Promise<Scre
   return {
     element, zoomButton, close,
     get ratio() { return size ? size.width / size.height : options.ratio ?? 0.45; },
+    async stopRecording() {
+      recording?.stop();
+      await recording?.saved.catch(() => {});
+    },
     receive(message) { if (size) send(protocol.retarget(message, size)); },
     setVisible(next) {
       if (visible === next) return;

@@ -29,13 +29,19 @@ npm test                               # test TypeScript
 node --test --test-name-pattern="touch" src/protocol.test.ts
 cd src-tauri && cargo test             # test Rust
 cd src-tauri && cargo test adb::tests::finds_wifi_ip
+cd src-tauri && cargo clippy --all-targets -- -D warnings   # CI bắt buộc không có cảnh báo
+npm run smoke                          # thử bản release với hai điện thoại giả (cần đóng app đang mở)
 ```
 
 Phải chạy `prepare-resources` trước lần `cargo build` đầu tiên, vì `tauri.conf.json` đóng gói `resources/*`. Tạo bộ cài NSIS (bỏ `--no-bundle`) sẽ khiến Tauri tải công cụ vào `%LOCALAPPDATA%\tauri` trên ổ C.
 
 Để kiểm thử UI tự động, đặt `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333` rồi điều khiển app qua Chrome DevTools Protocol.
 
+`scripts/smoke.mjs` làm sẵn việc đó: adb giả (`fake-adb.rs`) và một server nói giao thức scrcpy gửi video H.264 thật. Thêm bước mới vào `steps`. Nó dùng thư mục tạm riêng nên không đụng cấu hình đã lưu, và xoá video nó quay trong Tải xuống. Chỉ file lỗi của app là có thêm một dòng mỗi lần chạy.
+
 ## CI và phát hành
+
+- Action được ghim theo mã commit, số phiên bản ở chú thích. Nâng thì đổi cả hai.
 
 - `ci.yml` chạy khi đẩy lên `main` và trên pull request, không chạy khi đẩy nhánh khác (tránh chạy hai lần cho một PR).
 - Đẩy tag `vX.Y.Z` thì `release.yml` build và phát hành `Scrcpy-Manager-Setup.exe`, `Scrcpy-Manager-Portable.zip`. Phiên bản lấy từ tag, không cần sửa `tauri.conf.json`. Trước khi đẩy tag, ghi các thay đổi người dùng thấy được vào `#tab-changelog` trong `index.html`, dưới đúng số phiên bản của tag.
@@ -51,7 +57,13 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - **Rust chỉ chuyển tiếp byte.** `session.rs` khởi động server, bắt tay, cắt luồng video thành từng gói nguyên vẹn. Ý nghĩa của gói và cách mã hoá thông điệp điều khiển chỉ nằm ở `src/protocol.ts`.
 - **Vòng đời phiên** thuộc về luồng đọc video trong `session.rs`. Mọi kiểu kết thúc (người dùng đóng, rút cáp, server chết) đều đi qua luồng này: dọn socket và tiến trình, xoá khỏi `Sessions`, rồi gửi một gói rỗng. Giao diện chỉ gỡ màn hình khi nhận gói rỗng đó.
 - **Thứ tự thông điệp điều khiển** do `ControlQueue` trong `screen.ts` bảo đảm: mỗi lúc chỉ một `invoke`. Không gọi `send_control` trực tiếp, vì các lệnh song song có thể đảo thứ tự chạm.
-- Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ.
+- Lệnh Tauri nào chờ adb phải dùng `#[tauri::command(async)]` để không làm đơ UI, và không được giữ khoá `Sessions` trong lúc chờ. Các lệnh này chiếm một trong 64 luồng chung (đặt trong `main`), nên lệnh chạy tới khi người dùng dừng (`run_adb`, `frida_run_project`) phải ở `spawn_blocking`.
+- `Adb::shell` bỏ cuộc sau 60 giây, `Adb::run` thì không vì còn dùng để chép file.
+- **Màn hình tự đóng** khác với bị đóng: `closing` trong `screen.ts` và `stopped` trong `session.rs`. Chỉ trường hợp đầu có thông báo Mở lại và một dòng trong file lỗi.
+- **File lỗi** (`errors.rs`, `logs/errors.txt`) để người dùng đính vào issue công khai: không ghi serial, IP, tên app. Lỗi JS chỉ ghi khi là `Error`, vì chuỗi lỗi từ adb có thể có serial.
+- **Quay video** (`recording.ts`, `recording.rs`): `MediaRecorder` trên canvas, mỗi giây ghi một phần xuống đĩa. Phải dùng `avc3`, vì `avc1` giữ cỡ cũ sau khi xoay. Khung hiện tại được vẽ lại đều đặn, nếu không thời gian màn hình đứng yên bị mất. Khi đang quay, màn hình bị ẩn vẫn được giải mã.
+- **Thu nhỏ cửa sổ:** trang vẫn báo `visible`, nên `layout()` dựa vào `tauri://resize` có cỡ 0 để ẩn các màn hình.
+- **Đóng cửa sổ** đi qua `beforeClose` trong `main.ts` (hỏi tắt proxy, lưu video đang quay). Lỗi ở đó không được giữ cửa sổ lại.
 - `adb connect` trả mã thoát 0 cả khi thất bại, nên `adb.rs` phải đọc nội dung đầu ra.
 
 - **Sáu tab** (Màn hình, Thiết bị, Frida, Log, Lệnh adb, Có gì mới) và các mục của trang thiết bị chỉ được ẩn/hiện bằng `hidden`. Không gỡ phần tử màn hình khi chuyển tab, vì phiên vẫn đang chạy.
@@ -79,7 +91,7 @@ screen.ts  ── invoke('send_control', bytes) ──> session.rs ──> đi�
 - **Gộp USB và Wi-Fi** (`devices.ts`): `adb.rs` đọc `ro.serialno` ở luồng nền làm `id`, vì một máy Wi-Fi bị treo không được làm chậm danh sách. Máy đã nhớ cũng gộp như vậy. Chỉ gộp khi có nhiều nhất một cáp, vì máy rẻ có thể trùng serial. `devices` trong `main.ts` là danh sách đã gộp, `connections` là mọi kết nối; phiên màn hình vẫn theo serial của từng kết nối.
 - **Đồng loạt** (`broadcast.ts`): chỉ lặp lại thông điệp đi qua `input` trong `screen.ts`. Việc nội bộ của một màn hình (`resetVideo`) phải dùng `send`. Cử chỉ kết thúc trên đúng những máy nó bắt đầu, nếu không sẽ có ngón tay bị kẹt.
 - **Kéo thả APK:** `dragDropEnabled: true` làm sự kiện kéo thả HTML5 không chạy trên Windows, nên đổi chỗ màn hình dùng pointer events. Nghe sự kiện cần `capabilities/main.json`.
-- **Lệnh adb, Log và project chạy trong app** cùng dùng `console.rs` (`src/adb.ts`), mỗi lệnh có id riêng. Đầu ra nằm ở `output.ts`, màu do `ansi.ts` đọc: Lệnh adb dùng `outputView` (mỗi máy một văn bản), project dùng `linesView` (mọi máy chung một danh sách dòng, lọc bằng `hidden`). `lines.ts` giữ dòng chưa xong riêng theo từng lượt chạy để hai máy không dính vào một dòng. `RunEvent::Exit` phải dừng mọi lệnh, vì `logcat` không tự kết thúc và Windows không dừng tiến trình con theo app. Log, đầu ra và lịch sử lệnh giữ riêng theo máy (`stateForTarget`, trong bộ nhớ), lệnh của máy khác vẫn chạy khi chuyển máy. `deviceStateSerial` chuyển chúng sang serial mới khi máy đổi giữa USB và Wi-Fi. Log chỉ có PID; `logcat.ts` ghép tên app từ `list_apps` và dòng `Start proc`.
+- **Lệnh adb, Log và project chạy trong app** cùng dùng `console.rs` (`src/adb.ts`), mỗi lệnh có id riêng. Đầu ra nằm ở `output.ts`, màu do `ansi.ts` đọc: Lệnh adb dùng `outputView` (mỗi máy một văn bản), project dùng `linesView` (mọi máy chung một danh sách dòng, lọc bằng `hidden`). `lines.ts` giữ dòng chưa xong riêng theo từng lượt chạy để hai máy không dính vào một dòng. `RunEvent::Exit` phải dừng mọi lệnh, vì `logcat` không tự kết thúc và Windows không dừng tiến trình con theo app. Log, đầu ra và lịch sử lệnh giữ riêng theo máy (`stateForTarget`, trong bộ nhớ), lệnh của máy khác vẫn chạy khi chuyển máy. `deviceStateSerial` chuyển chúng sang serial mới khi máy đổi giữa USB và Wi-Fi. `LogParser.keep` là các dòng bị bỏ sau cùng khi đầy, đặt theo app đang lọc. Log chỉ có PID; `logcat.ts` ghép tên app từ `list_apps` và dòng `Start proc`.
 - **Không cho tải lại trang** (F5, Ctrl+R, menu chuột phải bị chặn trong `main.ts`): tải lại làm mất mọi màn hình và log, và Tauri gửi lại mọi `invoke` đang chờ nên lệnh chạy hai lần. `Console::run` từ chối lệnh trùng kênh để tiến trình cũ không bị bỏ rơi khi Vite tải lại trang.
 - **Đổi chất lượng** nghĩa là mở phiên mới, thay vào chỗ cũ, rồi mới đóng phiên cũ. Vì vậy một thiết bị có thể có hai phiên trong chốc lát, và `onClose` chỉ được xoá phiên của chính nó.
 - **Clipboard:** server tự báo khi clipboard điện thoại đổi, Rust ghi vào clipboard máy tính (webview chỉ ghi được khi có focus). Chiều ngược lại đi qua Ctrl+V. Android không cho đọc clipboard khi máy đang khoá.

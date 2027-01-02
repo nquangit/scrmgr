@@ -1,5 +1,5 @@
 import { runAdb } from './adb.ts';
-import { LogParser, matches, type Level, type LogLine } from './logcat.ts';
+import { LogParser, fromApp, matches, textFilter, type Level, type LogLine } from './logcat.ts';
 import { reportError } from './notice.ts';
 import { connectedTarget, readAppNames, readApps, rememberedTarget, stateForTarget, targetChanges, type ToolDevice } from './tools.ts';
 
@@ -33,7 +33,7 @@ function filter() {
   const name = packageInput.value.trim();
   // A whole name must not also match the apps whose name only starts the same.
   const exact = state.options.some((option) => option.value === name);
-  return { level: level.value as Level, package: name, exact, text: text.value.trim() };
+  return { level: level.value as Level, package: name, exact, text: textFilter(text.value) };
 }
 
 function elements(lines: LogLine[]) {
@@ -63,6 +63,8 @@ function updateStatus(shown = output.childElementCount) {
 
 function render(resetScroll = false) {
   waiting = [];
+  const app = filter();
+  state.log.keep = app.package ? (line) => fromApp(line, app) : undefined;
   if (resetScroll) state.follow = true;
   if (!output.clientHeight) {
     state.dirty = true;
@@ -70,8 +72,7 @@ function render(resetScroll = false) {
     return;
   }
   state.dirty = false;
-  const current = filter();
-  const shown = state.log.lines.filter((line) => matches(line, current));
+  const shown = state.log.lines.filter((line) => matches(line, app));
   output.replaceChildren(...elements(shown.slice(-SHOWN)));
   restoreLogScroll();
   updateStatus();

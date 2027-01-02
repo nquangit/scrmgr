@@ -35,17 +35,18 @@ The original scrcpy client opens one window per device. Scrcpy Manager is its ow
 - List running, user and system apps by name and package, with their PIDs. Filter by either, launch, stop, or copy a package name.
 - Save an app's APK, with its splits, to the Downloads folder.
 - List native processes and stop them.
-- Live logcat, filtered by app, level or text, and saved to a file.
+- Live logcat, filtered by app, level, text or regular expression, and saved to a file.
 - Run any `adb` command and see its output as it arrives.
 - Point a device's HTTP proxy at Burp, or turn it off, in one click. A Burp listening on `127.0.0.1` is reached through adb, so the device does not have to share a network with the computer.
 - Install Burp's CA, or one from a file, in the user certificate store. Needs root and a module that makes apps trust that store, such as [Always Trust User Certificates](https://github.com/NVISOsecurity/AlwaysTrustUserCerts).
 - Run a Frida project's npm scripts on an app, on one or several devices at once, with their screens next to it.
 - Ready-made Frida scripts: bypass SSL pinning, bypass root detection, and receive a fake SMS. They need `frida-server` on the device and the `frida` command on the computer.
+- Record a screen to an MP4 file, also while it is hidden or the window is minimized.
 - Save a screenshot, or the private data of an app as a tar file (needs root), to the Downloads folder.
 - Keep a phone awake while its screen is open, turn off its own display, stop receiving its clipboard, and turn off adb over the network.
 - Download, install, start and stop `frida-server`. The build is picked for the device's CPU, defaults to the version of Frida on your computer, and is checked against the SHA-256 published on GitHub when there is one.
 
-Audio forwarding and screen recording are not supported.
+Audio forwarding is not supported.
 
 ## Download
 
@@ -71,13 +72,17 @@ To go wireless, click the device's name, then **Chuyển sang Wi-Fi** (Switch to
 
 Click a device's name to open its page: **Tổng quan** (Overview), **Ứng dụng** (Apps), **Frida**, **Log** and **Lệnh adb** (adb commands), all for that device. **Mở màn hình** there keeps its screen next to them. Each device keeps its own log and adb output while you look at another one. The tabs on the left open the same Frida, log and adb tools with a device picker. The lightning button on a screen opens quick tools for that device: stop or restart the current app, and start or stop Frida.
 
-To intercept traffic, start Burp, check its address under **Proxy Burp** on the **Thiết bị** (Devices) tab, then click **Bật proxy Burp** on the device's page. Click **Tắt proxy** before you disconnect it, or the phone stays without a network.
+To intercept traffic, start Burp, check its address under **Proxy Burp** on the **Thiết bị** (Devices) tab, then click **Bật proxy Burp** on the device's page. Click **Tắt proxy** before you disconnect it, or the phone stays without a network. Closing the app offers to do this, and plugging the phone in again offers to restore its way to Burp.
 
 To read HTTPS, click **Cài CA từ Burp** (Install CA from Burp) on the device's page and let the phone restart. To remove the CA, delete it from the user credentials in the phone's settings and restart.
 
 With two or more devices connected, tick them in the **Thiết bị** list to open their screens, turn the proxy on or off, install a CA or APKs, or install and start the `frida-server` that matches your computer on all of them at once. The result of each device is listed there, and a busy device is skipped. After a new CA you can restart those phones together.
 
-To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device runs `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`, as `dev` does in projects made with [f-kit](https://github.com/nquangit/f-kit). Devices that are not ready are skipped, and the row of devices says why. In that row, the box picks where the project runs, and the name shows only that device's screen and output. **Tất cả** (All) shows them together, each line marked with the number and colour of its device. Change a device's number in the **⋯** menu of its screen. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
+To record a screen, choose **Quay video** (Record) in its **⋯** menu, and stop with the red button above it. The video goes to the Downloads folder.
+
+In the filter of a log, `-word` leaves out the lines with that word, and `/one|two/` is a regular expression. While an app is chosen, its lines are kept longest.
+
+To run a Frida project, open **Frida → Project** on the left and choose its folder, one of the scripts in its `package.json`, the app and the devices, then click **Chạy** (Run). The screens of those devices open on the same page, and each device runs `npm run <script> -- -D <serial> -f <package>` (`-p <pid>` to attach). The script must pass these to `frida`. Devices that are not ready are skipped, and the row of devices says why. In that row, the box picks where the project runs, and the name shows only that device's screen and output. **Tất cả** (All) shows them together, each line marked with the number and colour of its device. Change a device's number in the **⋯** menu of its screen. Scripts such as a build run on the computer only: clear **Chạy với thiết bị và app** (Run with a device and app) if the guess is wrong. **⋯ → Chạy project Frida…** on an app opens the same form on that device's page, with the app chosen.
 
 **Chạy bằng** (Run with) above the button chooses where a project runs:
 
@@ -118,9 +123,9 @@ npx tauri dev               # run
 npx tauri build             # build the installer
 ```
 
-Tests: `npm test`, and `cargo test` in `src-tauri`. Made with [Tauri 2](https://tauri.app), Rust, TypeScript and WebCodecs. Architecture notes are in [CLAUDE.md](CLAUDE.md) (Vietnamese).
+Tests: `npm test`, `cargo test` in `src-tauri`, and `npm run smoke`, which uses the release build with fake phones. Made with [Tauri 2](https://tauri.app), Rust, TypeScript and WebCodecs. Architecture notes are in [CLAUDE.md](CLAUDE.md) (Vietnamese).
 
-Found a bug or missing something? [Open an issue](https://github.com/nquangit/scrmgr/issues).
+Found a bug or missing something? [Open an issue](https://github.com/nquangit/scrmgr/issues). If the app crashed, add `%LOCALAPPDATA%\dev.scrcpymanager.desktop\logs\errors.txt`. Read it first: it is meant to hold no device or app names.
 
 ## Responsible use
 
@@ -140,7 +145,7 @@ Use the pentesting tools only on devices and apps you own or are authorized to t
 - Cài CA của Burp vào kho chứng chỉ người dùng (cần root và module như Always Trust User Certificates).
 - Chạy project Frida: chọn thư mục, action trong `package.json`, app và một hoặc nhiều máy, xem màn hình các máy ngay bên cạnh.
 - Script Frida có sẵn: bypass SSL pinning, bypass root và làm máy nhận SMS giả.
-- Chụp màn hình, lấy dữ liệu riêng của app (cần root), lưu vào thư mục Tải xuống.
+- Quay màn hình ra file MP4, chụp màn hình, lấy dữ liệu riêng của app (cần root), lưu vào thư mục Tải xuống.
 - Giữ máy thức, tắt đèn màn hình điện thoại, ngừng nhận clipboard, tắt adb qua mạng.
 - Tự kiểm tra bản mới khi mở app; bản cài đặt cập nhật bằng một nút, bản portable mở trang tải.
 - Công cụ pentest Android: danh sách app theo tên và package, kèm PID; tải, cài, chạy, dừng `frida-server` (chạy và dừng cần root).

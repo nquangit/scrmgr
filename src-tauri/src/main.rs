@@ -4,10 +4,12 @@ mod adb;
 mod apps;
 mod cert;
 mod console;
+mod errors;
 mod frida;
 mod github;
 mod processes;
 mod proxy;
+mod recording;
 mod session;
 mod update;
 
@@ -39,7 +41,7 @@ struct Started {
     name: String,
 }
 
-// `(async)` runs these blocking commands off the UI thread.
+// `(async)` runs these blocking commands off the UI thread, on the threads that `main` sets up.
 
 #[tauri::command(async)]
 fn list_devices(adb: State<Adb>) -> Result<Vec<Device>, String> {
@@ -321,6 +323,15 @@ fn send_control(sessions: State<Sessions>, request: Request) -> Result<(), Strin
 }
 
 fn main() {
+    // By default there are as many threads as the CPU has. A few phones that are slow to answer would
+    // take them all on a small computer, and then even the device list would wait.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(64)
+        .enable_all()
+        .build()
+        .expect("failed to start the command threads");
+    tauri::async_runtime::set(runtime.handle().clone());
+
     let mut builder = tauri::Builder::default();
     // Development builds may run next to the installed app.
     if !cfg!(debug_assertions) {
@@ -335,7 +346,9 @@ fn main() {
     builder
         .manage(Sessions::default())
         .manage(console::Console::default())
+        .manage(recording::Recordings::default())
         .setup(|app| {
+            errors::init(&app.path().app_log_dir()?, app.package_info().version.to_string());
             // A running adb daemon locks adb.exe. Using the source copy in development keeps
             // `cargo build` from failing when it refreshes the copy in target/.
             let dir = if cfg!(debug_assertions) {
@@ -387,6 +400,10 @@ fn main() {
             start_session,
             stop_session,
             send_control,
+            recording::start_recording,
+            recording::write_recording,
+            recording::finish_recording,
+            errors::record_error,
             update::check_update,
             update::install_update
         ])

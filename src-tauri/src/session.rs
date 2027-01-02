@@ -5,6 +5,7 @@ use std::{
     net::{Ipv4Addr, Shutdown, TcpStream},
     process::{Child, Stdio},
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Sender},
         Arc, Mutex,
     },
@@ -12,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::adb::Adb;
+use crate::{adb::Adb, errors};
 
 /// Must match the vendor/scrcpy submodule: the server refuses any other client version.
 pub const SERVER_VERSION: &str = "5.2";
@@ -39,6 +40,7 @@ pub struct Options {
 pub struct Session {
     control: Sender<Vec<u8>>,
     video: TcpStream,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -63,7 +65,7 @@ impl Session {
         let connected = connect(adb, serial, scid, options, &jar, &port);
         // Established connections survive the removal.
         let _ = adb.run(&["-s", serial, "forward", "--remove", &format!("tcp:{port}")]);
-        let Connection { mut server, mut video, control, name } = connected?;
+        let Connection { mut server, mut video, control, name, log } = connected?;
 
         let (tx, rx) = channel::<Vec<u8>>();
         let relay = || -> io::Result<_> { Ok((video.try_clone()?, control.try_clone()?, control.try_clone()?)) };
@@ -91,6 +93,8 @@ impl Session {
             // An unread socket would eventually block the server.
             let _ = io::copy(&mut control_in, &mut io::sink());
         });
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_flag = stopped.clone();
         spawn(move || {
             while let Ok(packet) = read_packet(&mut video) {
                 if !on_packet(packet) {
@@ -100,10 +104,15 @@ impl Session {
             let _ = video.shutdown(Shutdown::Both);
             let _ = control.shutdown(Shutdown::Both);
             stop_server(&mut server);
+            if !stopped_flag.load(Ordering::Relaxed) {
+                let log = log.lock().unwrap();
+                let cause = log.iter().rfind(|line| line.contains("ERROR")).map_or("", String::as_str);
+                errors::record(&format!("A screen closed by itself. {cause}"));
+            }
             on_end();
         });
 
-        Ok((Session { control: tx, video: video_handle }, name))
+        Ok((Session { control: tx, video: video_handle, stopped }, name))
     }
 
     pub fn send(&self, message: Vec<u8>) -> Result<(), String> {
@@ -112,6 +121,7 @@ impl Session {
 
     /// Unblocks the video thread, which then cleans everything up.
     pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
         let _ = self.video.shutdown(Shutdown::Both);
     }
 }
@@ -121,6 +131,7 @@ struct Connection {
     video: TcpStream,
     control: TcpStream,
     name: String,
+    log: Arc<Mutex<Vec<String>>>,
 }
 
 fn connect(
@@ -155,7 +166,7 @@ fn connect(
     collect_log(server.stderr.take(), &log);
 
     match handshake(&mut server, port) {
-        Ok((video, control, name)) => Ok(Connection { server, video, control, name }),
+        Ok((video, control, name)) => Ok(Connection { server, video, control, name, log }),
         Err(e) => {
             let _ = server.kill();
             let _ = server.wait();
@@ -166,16 +177,17 @@ fn connect(
     }
 }
 
-/// Keeps the first lines only: they explain a failed start, and sessions can run for days.
+/// Keeps the first lines, which explain a failed start, and the last ones. Sessions can run for days.
 fn collect_log(pipe: Option<impl Read + Send + 'static>, log: &Arc<Mutex<Vec<String>>>) {
     let Some(pipe) = pipe else { return };
     let log = log.clone();
     spawn(move || {
         for line in BufReader::new(pipe).lines().map_while(Result::ok) {
             let mut log = log.lock().unwrap();
-            if log.len() < 50 {
-                log.push(line);
+            if log.len() == 50 {
+                log.remove(25);
             }
+            log.push(line);
         }
     });
 }

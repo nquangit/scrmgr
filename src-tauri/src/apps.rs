@@ -149,7 +149,7 @@ pub fn screenshot(adb: &Adb, serial: &str, downloads: &Path) -> Result<PathBuf, 
 }
 
 /// Adds a number to the name rather than overwrite a file.
-fn create_file(directory: &Path, name: &str, extension: &str) -> Result<(PathBuf, File), String> {
+pub fn create_file(directory: &Path, name: &str, extension: &str) -> Result<(PathBuf, File), String> {
     let mut path = directory.join(format!("{name}.{extension}"));
     for number in 2.. {
         match File::options().read(true).write(true).create_new(true).open(&path) {

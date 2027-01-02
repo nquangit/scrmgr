@@ -1,8 +1,12 @@
 use std::{
     collections::HashMap,
+    io::{self, Read},
     path::PathBuf,
-    process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Command, Output, Stdio},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, channel},
+    },
     thread::{self, sleep},
     time::Duration,
 };
@@ -11,6 +15,9 @@ use serde::Serialize;
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Long enough for the phone's root prompt and for reading the names of its apps.
+const SHELL_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Device {
@@ -42,10 +49,14 @@ impl Adb {
     }
 
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
-        let out = self
-            .command(args)
-            .output()
-            .map_err(|e| format!("Không chạy được adb: {e}"))?;
+        Self::finish(self.command(args).output())
+    }
+
+    fn finish(out: io::Result<Output>) -> Result<String, String> {
+        let out = out.map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => "Điện thoại không trả lời. Kiểm tra cáp hoặc Wi-Fi rồi thử lại.".into(),
+            _ => format!("Không chạy được adb: {e}"),
+        })?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if out.status.success() {
             return Ok(stdout);
@@ -54,9 +65,9 @@ impl Adb {
         Err(if stderr.is_empty() { stdout } else { stderr })
     }
 
-    /// Runs a script in the device shell. Callers must validate every value they put in it.
+    /// Runs a short script in the device shell. Callers must validate every value they put in it.
     pub fn shell(&self, serial: &str, script: &str) -> Result<String, String> {
-        self.run(&["-s", serial, "shell", script])
+        Self::finish(output_within(self.command(&["-s", serial, "shell", script]), SHELL_LIMIT))
     }
 
     pub fn devices(&self) -> Result<Vec<Device>, String> {
@@ -79,9 +90,9 @@ impl Adb {
     /// Runs in the background, because a device that does not answer must not hold up the list.
     fn read_id(&self, serial: String) {
         let ids = self.ids.clone();
-        let mut command = self.command(&["-s", &serial, "shell", "getprop ro.serialno"]);
+        let command = self.command(&["-s", &serial, "shell", "getprop ro.serialno"]);
         thread::spawn(move || {
-            let out = command.output().ok().filter(|out| out.status.success());
+            let out = output_within(command, SHELL_LIMIT).ok().filter(|out| out.status.success());
             let mut ids = ids.lock().unwrap();
             match out {
                 Some(out) => {
@@ -121,7 +132,7 @@ impl Adb {
 
     /// Switches a USB device to TCP/IP mode and connects to it.
     pub fn enable_wifi(&self, serial: &str) -> Result<String, String> {
-        let route = self.run(&["-s", serial, "shell", "ip", "route"])?;
+        let route = self.shell(serial, "ip route")?;
         let ip = parse_wifi_ip(&route).ok_or("Thiết bị chưa kết nối Wi-Fi")?;
         self.run(&["-s", serial, "tcpip", "5555"])?;
         // adbd restarts on the device, which takes a moment.
@@ -165,6 +176,32 @@ impl Adb {
             _ => Ok(()),
         }
     }
+}
+
+/// Like `Command::output`, but gives up on a phone that does not answer, such as one that left the Wi-Fi.
+fn output_within(mut command: Command, limit: Duration) -> io::Result<Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdout = read_all(child.stdout.take().unwrap());
+    let stderr = read_all(child.stderr.take().unwrap());
+    // Both pipes end when the process does.
+    match stdout.recv_timeout(limit).and_then(|out| Ok((out, stderr.recv_timeout(limit)?))) {
+        Ok((stdout, stderr)) => Ok(Output { status: child.wait()?, stdout, stderr }),
+        Err(_) => {
+            child.kill()?;
+            child.wait()?;
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (sender, receiver) = channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 fn parse_devices(out: &str) -> Vec<Device> {
@@ -221,6 +258,22 @@ fn parse_wifi_ip(route: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn gives_up_on_a_command_that_does_not_end() {
+        let command = |seconds: &str| {
+            let mut command = Command::new("ping");
+            command.args(["-n", seconds, "127.0.0.1"]);
+            command
+        };
+        let out = output_within(command("1"), Duration::from_secs(10)).unwrap();
+        assert!(out.status.success() && !out.stdout.is_empty());
+        let started = std::time::Instant::now();
+        let error = output_within(command("20"), Duration::from_millis(300)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
 
     #[test]
     fn ignores_placeholder_ids() {

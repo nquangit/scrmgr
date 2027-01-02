@@ -1,5 +1,8 @@
 /** Asks before an action. Unlike `confirm`, it does not stop the videos behind it. */
-export function ask(question: string, action: string, detail = '') {
+export const ask = async (question: string, action: string, detail = '') => await choose(question, [action], detail) === action;
+
+/** Returns the chosen one of `actions`, the last of which is the suggested one, or '' to do nothing. */
+export function choose(question: string, actions: string[], detail = '') {
   const dialog = document.createElement('dialog');
   const title = document.createElement('h2');
   title.textContent = question;
@@ -17,15 +20,16 @@ export function ask(question: string, action: string, detail = '') {
   };
   // It may open while the user types, so Enter must not agree.
   button('Huỷ', '').autofocus = true;
-  button(action, 'yes').className = 'primary';
+  for (const action of actions) button(action, action);
+  buttons.lastElementChild!.className = 'primary';
   dialog.append(title, text, buttons);
   dialog.setAttribute('aria-label', question);
   document.body.append(dialog);
   dialog.showModal();
-  return new Promise<boolean>((resolve) => {
+  return new Promise<string>((resolve) => {
     dialog.onclose = () => {
       dialog.remove();
-      resolve(dialog.returnValue === 'yes');
+      resolve(dialog.returnValue);
     };
   });
 }
