@@ -145,6 +145,30 @@ const steps = {
   async 'lists both phones'({ page }) {
     await until(() => page.evaluate(`return document.querySelectorAll('#devices-ready > li').length === 2`), 'two phones in the list');
   },
+  async 'clears the output of a project, also by itself when it runs again'({ page, directory }) {
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ scripts: { hello: 'echo smoke-output' } }));
+    // The folder dialog cannot be used from here, so the page starts again with a remembered project.
+    await page.evaluate(`
+      const folder = ${JSON.stringify(directory)};
+      localStorage.setItem('config', JSON.stringify({ projects: [folder], fridaSection: 'project', projectSettings: { [folder]: { script: 'hello', device: { hello: false } } } }));
+      window.old = true;
+      setTimeout(() => location.reload());`);
+    await until(() => page.evaluate(`return !window.old && document.querySelectorAll('#devices-ready > li').length === 2`).catch(() => false), 'the page to start again');
+    await page.evaluate(`$('[data-tab="frida"]').click();`);
+    const run = async (runs) => {
+      await until(() => page.evaluate(`return $('#project-run').getAttribute('aria-disabled') === 'false'`), 'the run button');
+      await page.evaluate(`$('#project-run').click();`);
+      await until(() => page.evaluate(`return $('#project-stop').hidden && $('#project-output').textContent.split('(đã kết thúc').length === ${runs + 1}`), `the output of ${runs} runs`);
+    };
+    await run(1);
+    await run(2);
+    await page.evaluate(`$('#project-clear').click();`);
+    assert.equal(await page.evaluate(`return $('#project-output').childElementCount`), 0);
+    await run(1);
+    await page.evaluate(`$('#project-auto-clear input').click();`);
+    await run(1);
+    assert.ok(await page.evaluate(`return JSON.parse(localStorage.getItem('config')).clearOutput`), 'the choice is not saved');
+  },
   async 'opens every tab'({ page }) {
     const shown = await page.evaluate(`return [...document.querySelectorAll('[data-tab]')].map((button) => {
       button.click();

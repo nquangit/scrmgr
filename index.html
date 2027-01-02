@@ -263,6 +263,8 @@
                 <div class="actions">
                   <h2 id="project-output-title"></h2>
                   <input id="project-output-filter" type="search" title="Ctrl+F" placeholder="Lọc" aria-label="Lọc đầu ra" spellcheck="false" />
+                  <label id="project-auto-clear" class="inline" title="Xoá đầu ra cũ của máy mỗi khi chạy lại trên máy đó"><input type="checkbox" /> Tự xoá</label>
+                  <button id="project-clear" title="Xoá đầu ra đang hiện">Xoá</button>
                   <button id="project-stop">Dừng</button>
                   <button id="project-close">Đóng</button>
                   <button id="project-output-side" class="icon" aria-controls="project-output">
@@ -367,6 +369,10 @@
         <header class="tab-header"><h1>Có gì mới</h1></header>
         <div class="tab-scroll" tabindex="0" aria-label="Các thay đổi theo phiên bản">
           <div class="content">
+            <h2>0.11.0</h2>
+            <ul>
+              <li>Đầu ra của project có nút Xoá, và ô Tự xoá để bỏ đầu ra cũ mỗi khi chạy lại.</li>
+            </ul>
             <h2>0.10.0</h2>
             <ul>
               <li>Quay video màn hình ra file MP4: chọn Quay video trong menu ⋯ của màn hình, bấm nút đỏ để dừng. Vẫn quay khi chuyển tab hoặc thu nhỏ cửa sổ.</li>

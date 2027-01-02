@@ -24,6 +24,8 @@ interface Config {
   outputWidth: number;
   /** Below the screens even if the window is wide enough to put it beside them. */
   outputBelow: boolean;
+  /** Running a project again on a phone removes its earlier output. */
+  clearOutput: boolean;
   /** Show the screens on the project page. */
   projectScreens: boolean;
   /** Show the choices of a project, not only its run button. */
@@ -50,6 +52,7 @@ export const config: Config = {
   outputSize: 45,
   outputWidth: 50,
   outputBelow: false,
+  clearOutput: false,
   projectScreens: true,
   projectControls: true,
   projectSettings: {},

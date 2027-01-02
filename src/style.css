@@ -325,7 +325,7 @@ label input { min-width: 0; }
 #project-output-panel { flex: 0 0 var(--output-size); max-height: calc(100% - 212px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); min-height: 0; margin: 0 16px 16px; padding: 10px; border-radius: var(--radius-large); background: var(--panel); }
 #project-output-title { flex: 1 1 80px; min-width: 0; margin: 0 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #project-output-filter { flex: 0 1 90px; min-width: 60px; }
-#project-output-panel > .actions > button { flex: none; }
+#project-output-panel > .actions > :is(button, .inline) { flex: none; }
 #project-output-panel .output { margin: 8px 0; padding: 4px; border: 0; }
 #project-output > div { display: flex; gap: 9px; min-height: 1lh; }
 #project-output > div > :last-child { min-width: 0; }
@@ -343,7 +343,7 @@ label input { min-width: 0; }
 #frida-project.output-max { grid-template-columns: minmax(0, 1fr); }
 #frida-project.output-max :is(.project-controls, #project-host-only, #project-screen-slot, #project-split) { display: none; }
 #frida-project.output-min #project-output-panel { flex: none; margin-top: auto; }
-#frida-project.output-min :is(#project-split, #project-output, #project-output-filter, #project-input) { display: none; }
+#frida-project.output-min :is(#project-split, #project-output, #project-output-filter, #project-auto-clear, #project-clear, #project-input) { display: none; }
 #project-output-min[aria-pressed="true"] svg { rotate: 180deg; }
 /* Beside the screens, when there are screens and enough room. */
 #project-output-side { display: none; }

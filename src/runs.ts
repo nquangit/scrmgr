@@ -32,6 +32,8 @@ export function setupRuns(changed: () => void) {
   const panel = $('#project-output-panel');
   const title = $('#project-output-title');
   const filter = $<HTMLInputElement>('#project-output-filter');
+  const autoClear = $<HTMLInputElement>('#project-auto-clear input');
+  const clear = $<HTMLButtonElement>('#project-clear');
   const stop = $<HTMLButtonElement>('#project-stop');
   const close = $<HTMLButtonElement>('#project-close');
   const form = $<HTMLFormElement>('#project-input');
@@ -167,6 +169,17 @@ export function setupRuns(changed: () => void) {
     }
   }
 
+  autoClear.checked = config.clearOutput;
+  autoClear.onchange = () => {
+    config.clearOutput = autoClear.checked;
+    save();
+  };
+  function clearOutput(cleared: Run[]) {
+    cleared.forEach(view.remove);
+    // Follows the end again, even if the user had scrolled up.
+    view.filter();
+  }
+  clear.onclick = () => clearOutput(current);
   stop.onclick = () => {
     for (const run of current) if (run.command && !run.stopping) stopRun(run).catch(fail(run));
   };
@@ -212,6 +225,7 @@ export function setupRuns(changed: () => void) {
       }
       const started = run;
       Object.assign(started, { label: device?.model ?? script, title, ids, error: undefined });
+      if (config.clearOutput) clearOutput([started]);
       note(started, `$ npm run ${script}`);
       const command = started.command = runCommand('frida_run_project', args, (text) => view.write(started, started.read(text)));
       started.ended = watch(started, command);
@@ -238,6 +252,7 @@ export function setupRuns(changed: () => void) {
       stop.hidden = !running.length;
       stop.textContent = running.length > 1 ? 'Dừng tất cả' : 'Dừng';
       stop.disabled = running.every((run) => run.stopping);
+      clear.hidden = !current.length;
       close.hidden = running.length > 0 || !current.length;
       if (refocus) close.focus({ preventScroll: true });
       form.hidden = !running.length;
