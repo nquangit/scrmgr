@@ -65,7 +65,7 @@ async function connectPage(port) {
   const target = await until(async () => {
     const targets = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => []);
     return targets.find((t) => t.type === 'page' && t.url.includes('tauri.localhost'));
-  }, 'the window of the app', 30);
+  }, 'the window of the app. In an elevated terminal it cannot be reached, see ci.yml', 30);
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((done, failed) => { socket.onopen = done; socket.onerror = failed; });
   const page = { errors: [], close: () => socket.close() };
@@ -228,7 +228,7 @@ try {
   await until(() => proxy.address(), 'a port for the proxy');
   writeFileSync(join(directory, 'proxy-serial2'), `127.0.0.1:${proxy.address().port}`);
   execFileSync('rustc', [join(root, 'scripts/fake-adb.rs'), '-o', join(directory, 'adb.exe')], { stdio: 'inherit', cwd: directory });
-  const port = await freePort();
+  const port = process.env.SMOKE_PORT ?? await freePort();
   app = spawn(join(directory, 'scrcpy-manager.exe'), {
     stdio: 'ignore',
     env: {

@@ -48,7 +48,12 @@ jobs:
       - name: Build the installer
         run: npx tauri build
       - name: Try the app with fake phones
-        run: npm run smoke
+        # The runner is elevated, and WebView2 then takes arguments from this policy but not from the environment.
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v scrcpy-manager.exe /d "--remote-debugging-port=$env:SMOKE_PORT" /f
+          npm run smoke
+        env:
+          SMOKE_PORT: 9333
         timeout-minutes: 5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
